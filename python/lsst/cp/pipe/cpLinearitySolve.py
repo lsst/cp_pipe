@@ -216,7 +216,8 @@ class LinearitySolveConfig(pipeBase.PipelineTaskConfig,
     )
     ptcDegree = pexConfig.Field(
         dtype=int,
-        doc="Degree of additional constraint on variance (PTC) when fitting spline.",
+        doc="Degree of additional constraint on variance (PTC) when fitting spline."
+            "Only valid if doSplineFitWeights is True.",
         default=3,
     )
     ignorePtcMask = pexConfig.Field(
@@ -345,6 +346,12 @@ class LinearitySolveConfig(pipeBase.PipelineTaskConfig,
         doc="Fit a linear temporal parameter coefficient in spline fit?",
         default=False,
     )
+    ptcDegree = pexConfig.Field(
+        dtype=int,
+        doc="Degree of additional constraint on variance (PTC) when fitting spline. "
+            "Turn off by setting to <= 0.",
+        default=0,
+    )
     useLinearizerPtc = pexConfig.Field(
         dtype=bool,
         doc="Use a linearizer ptc in a single pipeline?",
@@ -369,6 +376,9 @@ class LinearitySolveConfig(pipeBase.PipelineTaskConfig,
             if not self.autoGroupingUseExptime and not self.usePhotodiode:
                 raise ValueError("If doAutoGrouping is True and autoGroupingUseExptime is False, then "
                                  "usePhotodiode must be True.")
+
+        if self.ptcDegree > 0 and not self.doSplineFitWeights:
+            raise ValueError("Must set doSplineFitWeights=True if ptcDegree > 0.")
 
 
 class LinearitySolveTask(pipeBase.PipelineTask):
@@ -741,30 +751,64 @@ class LinearitySolveTask(pipeBase.PipelineTask):
                 else:
                     inputMjdScaled = None
 
-                fitter = AstierSplineLinearityFitter(
-                    nodes,
-                    groupingValues,
-                    inputAbscissa,
-                    inputOrdinate,
-                    mask=mask,
-                    log=self.log,
-                    fit_offset=self.config.doSplineFitOffset,
-                    fit_weights=self.config.doSplineFitWeights,
-                    weight_pars_start=self.config.splineFitWeightParsStart,
-                    fit_temperature=self.config.doSplineFitTemperature,
-                    temperature_scaled=temperatureValuesScaled,
-                    max_signal_nearly_linear=inputPtc.ptcTurnoff[ampName],
-                    fit_temporal=self.config.doSplineFitTemporal,
-                    mjd_scaled=inputMjdScaled,
-                )
-                p0 = fitter.estimate_p0(use_all_for_normalization=True)
-                pars = fitter.fit(
-                    p0,
-                    min_iter=self.config.splineFitMinIter,
-                    max_iter=self.config.splineFitMaxIter,
-                    max_rejection_per_iteration=self.config.splineFitMaxRejectionPerIteration,
-                    n_sigma_clip=self.config.nSigmaClipLinear,
-                )
+                if self.config.doSplineFitWeights:
+                    # Do 2 fit iterations ... first to get weights, second
+                    # to refit.
+                    nFitIter = 2
+                else:
+                    nFitIter = 1
+
+                if self.config.ptcDegree > 0:
+                    ptcMask = inputPtc.expIdMask[ampName]
+                    ptcMean = inputPtc.rawMeans[ampName][ptcMask]
+                    ptcVar = inputPtc.rawVars[ampName][ptcMask]
+                    ptcSigmaVar = np.sqrt(2) * inputPtc.rawVars[ampName][ptcMask] / np.sqrt(
+                        inputPtc.nPixelCovariances[ampName][ptcMask]
+                    )
+                else:
+                    ptcMean = None
+                    ptcVar = None
+                    ptcSigmaVar = None
+
+                for fitIter in range(nFitIter):
+                    if fitIter == 0:
+                        weightPars = self.config.splineFitWeightParsStart
+                        ptcDegreeUse = 0
+                        fitWeights = self.config.doSplineFitWeights
+                    else:
+                        fitWeights = False
+                        ptcDegreeUse = self.config.ptcDegree
+
+                    fitter = AstierSplineLinearityFitter(
+                        nodes,
+                        groupingValues,
+                        inputAbscissa,
+                        inputOrdinate,
+                        mask=mask,
+                        log=self.log,
+                        fit_offset=self.config.doSplineFitOffset,
+                        fit_weights=fitWeights,
+                        weight_pars_start=weightPars,
+                        fit_temperature=self.config.doSplineFitTemperature,
+                        temperature_scaled=temperatureValuesScaled,
+                        max_signal_nearly_linear=inputPtc.ptcTurnoff[ampName],
+                        fit_temporal=self.config.doSplineFitTemporal,
+                        mjd_scaled=inputMjdScaled,
+                        ptc_mean=ptcMean,
+                        ptc_var=ptcVar,
+                        ptc_sigma_var=ptcSigmaVar,
+                        ptc_degree=ptcDegreeUse,
+                    )
+                    p0 = fitter.estimate_p0(use_all_for_normalization=True)
+                    pars = fitter.fit(
+                        p0,
+                        min_iter=self.config.splineFitMinIter,
+                        max_iter=self.config.splineFitMaxIter,
+                        max_rejection_per_iteration=self.config.splineFitMaxRejectionPerIteration,
+                        n_sigma_clip=self.config.nSigmaClipLinear,
+                    )
+                    if fitIter == 0 and nFitIter > 1:
+                        weightPars = fitter.weight_pars
 
                 # Confirm that the first parameter is 0, and set it to
                 # exactly zero.
@@ -1217,8 +1261,8 @@ class LinearityDoubleSplineSolveConfig(
     absolutePtcDegree = pexConfig.Field(
         dtype=int,
         doc="Degree of additional constrain on variance (PTC) when fitting absolute spline. "
-            "Turn off by setting to <= 0.",
-        default=3,
+            "Turn off by setting to <= 0. Only valid if doRelativeSplineFitWeights is True.",
+        default=0,
     )
     doAbsoluteSplineFitOffset = pexConfig.Field(
         dtype=bool,
@@ -1227,14 +1271,14 @@ class LinearityDoubleSplineSolveConfig(
     )
     doAbsoluteSplineFitWeights = pexConfig.Field(
         dtype=bool,
-        doc="Fit linearity weight parameters in the spline fit.",
+        doc="Fit linearity weight parameters in the absolute spline fit.",
         default=False,
     )
     absoluteSplineFitWeightParsStart = pexConfig.ListField(
         dtype=float,
-        doc="Starting parameters for weight fit, if doSplineFitWeights=True. "
+        doc="Starting parameters for weight fit, if doAbsoluteSplineFitWeights=True. "
             "Parameters are such that sigma = sqrt(par[0]**2. + par[1]**2./mu)."
-            "If doSplineFitWeights=False then these are used as-is; otherwise "
+            "If doAbsoluteSplineFitWeights=False then these are used as-is; otherwise "
             "they are used as the initial values for fitting these parameters.",
         length=2,
         default=[1.0, 0.0],
@@ -1319,11 +1363,26 @@ class LinearityDoubleSplineSolveConfig(
         doc="Sigma-clipping for relative spline solution.",
         default=5.0,
     )
-    relativePtcDegree = pexConfig.Field(
-        dtype=int,
-        doc="Degree of additional constrain on variance (PTC) when fitting relative spline. "
-            "Turn off by setting to <= 0.",
-        default=3,
+    doRelativeSplineFitWeights = pexConfig.Field(
+        dtype=bool,
+        doc="Fit linearity weight parameters in the relative spline fit.",
+        default=False,
+    )
+    relativeSplineFitWeightParsStart = pexConfig.ListField(
+        dtype=float,
+        doc="Starting parameters for weight fit, if doRelativeSplineFitWeights=True. "
+            "Parameters are such that sigma = sqrt(par[0]**2. + par[1]**2./mu)."
+            "If doRelativeSplineFitWeights=False then these are used as-is; otherwise "
+            "they are used as the initial values for fitting these parameters.",
+        length=2,
+        default=[1.0, 0.0],
+    )
+    relativeSplineCurvatureSmoothingFactor = pexConfig.Field(
+        dtype=float,
+        doc="Second-derivative smoothing factor for relative spline.  Should be between 0.1 and 1.0. "
+            "Only valid if doRelativeSplineFitWeights is True.",
+        default=None,
+        optional=True,
     )
 
     def validate(self):
@@ -1340,6 +1399,13 @@ class LinearityDoubleSplineSolveConfig(
             if not self.autoGroupingUseExptime and not self.usePhotodiode:
                 raise ValueError("If doAutoGrouping is True and autoGroupingUseExptime is False, then "
                                  "usePhotodiode must be True.")
+
+        if self.absolutePtcDegree > 0 and not self.doAbsoluteSplineFitWeights:
+            raise ValueError("Must set doAbsoluteSplineFitWeights=True if absolutePtcDegree > 0.")
+        if self.relativeSplineCurvatureSmoothingFactor and not self.doRelativeSplineFitWeights:
+            raise ValueError(
+                "Must set doRelativeSplineFitWeights=True if relativeSplineCurvatureSmoothingFactor is set."
+            )
 
 
 class LinearityDoubleSplineSolveTask(pipeBase.PipelineTask):
@@ -1417,6 +1483,7 @@ class LinearityDoubleSplineSolveTask(pipeBase.PipelineTask):
                 Provenance data for the new calibration
                 (`lsst.ip.isr.IsrProvenance`).
         """
+        raise RuntimeError("NO TEST NOW")
         detector = camera[inputPtc.metadata["DETECTOR"]]
 
         binnedImagesHandleDict = {
@@ -1494,7 +1561,8 @@ class LinearityDoubleSplineSolveTask(pipeBase.PipelineTask):
                 ("photocharge", "f8"),
                 ("mjd", "f8"),
                 ("raw_mean", ("f8", nAmp)),
-                # The ptc values will be masked with nans and have different length.
+                # The ptc values will be masked with nans and
+                # have different length.
                 ("ptc_mean", ("f8", nAmp)),
                 ("ptc_var", ("f8", nAmp)),
                 ("ptc_sigma_var", ("f8", nAmp)),
@@ -1774,59 +1842,55 @@ class LinearityDoubleSplineSolveTask(pipeBase.PipelineTask):
             linearizer.inputGroupingIndex[ampName] = data["grouping"].copy()
             linearizer.inputNormalization[ampName] = np.ones_like(relAbscissa)
 
-            fitter = AstierSplineLinearityFitter(
-                relNodes,
-                data["grouping"],
-                relAbscissa,
-                relOrdinate,
-                mask=relMask,
-                fit_offset=False,
-                fit_weights=False,
-                fit_temperature=False,
-                max_signal_nearly_linear=ptcTurnoff,
-                fit_temporal=False,
-                # Put a cap on the maximum correction in absolute value.
-                max_frac_correction=np.inf,
-                max_correction=10_000.0,
-                ptc_mean=data["ptc_mean"][:, i].copy(),
-                ptc_var=data["ptc_var"][:, i].copy(),
-                ptc_sigma_var=data["ptc_sigma_var"][:, i].copy(),
-                ptc_degree=self.config.relativePtcDegree,
-            )
-            p0 = fitter.estimate_p0()
-            pars = fitter.fit(
-                p0,
-                min_iter=self.config.relativeSplineFitMinIter,
-                max_iter=self.config.relativeSplineFitMaxIter,
-                max_rejection_per_iteration=self.config.relativeSplineFitMaxRejectionPerIteration,
-                n_sigma_clip=self.config.relativeNSigmaClipLinear,
-            )
+            if self.config.doRelativeSplineFitWeights:
+                # Do 2 fit iterations ... first to get weights,
+                # second to refit.
+                nFitIter = 2
+            else:
+                nFitIter = 1
 
-            print("hmmm")
-            import matplotlib.pyplot as plt
-            import IPython
-            IPython.embed()
+            for fitIter in range(nFitIter):
+                if fitIter == 0:
+                    weightPars = self.config.relativeSplineFitWeightParsStart
+                    curvatureTolerance = None
+                    fitWeights = self.config.doRelativeSplineFitWeights
+                else:
+                    fitWeights = False
+                    if self.relativeSplineCurvatureSmoothingFactor is not None:
+                        p = np.nanmedian(data["ptc_sigma_var"][:, i])
+                        curvatureTolerance = self.config.relativeSplineCurvatureSmoothingFactor * 0.5 * p
+                    else:
+                        curvatureTolerance = None
 
-            if False:
-                spl = Akima1DInterpolator(fitter._nodes, pars[fitter.par_indices["values"]], method="akima")
-                ptc_mean_corr = spl(np.clip(data["ptc_mean"][:, i], fitter._nodes[0], fitter._nodes[-1])) + data["ptc_mean"][:, i]
-                spl_deriv = spl.derivative(nu=1)
-                ptc_mean_corr_deriv = spl_deriv(fitter._ptc_mean)
+                fitter = AstierSplineLinearityFitter(
+                    relNodes,
+                    data["grouping"],
+                    relAbscissa,
+                    relOrdinate,
+                    mask=relMask,
+                    fit_offset=False,
+                    fit_weights=fitWeights,
+                    fit_temperature=False,
+                    max_signal_nearly_linear=ptcTurnoff,
+                    fit_temporal=False,
+                    weight_pars_start=weightPars,
+                    # Put a cap on the maximum correction in absolute value.
+                    max_frac_correction=np.inf,
+                    max_correction=10_000.0,
+                    ptc_degree=0,
+                    curvature_tolerance=curvatureTolerance,
+                )
+                p0 = fitter.estimate_p0()
+                pars = fitter.fit(
+                    p0,
+                    min_iter=self.config.relativeSplineFitMinIter,
+                    max_iter=self.config.relativeSplineFitMaxIter,
+                    max_rejection_per_iteration=self.config.relativeSplineFitMaxRejectionPerIteration,
+                    n_sigma_clip=self.config.relativeNSigmaClipLinear,
+                )
 
-                plt.plot(fitter._ptc_mean, fitter._ptc_var, "r.")
-                plt.plot(ptc_mean_corr, fitter._ptc_var * (1. + ptc_mean_corr_deriv)**2., "b+")
-                plt.show()
-
-                plt.plot(ptc_mean_corr, (fitter._ptc_var * (1. + ptc_mean_corr_deriv)**2. - fitter._ptc_var) / fitter._ptc_var, "r.")
-                plt.show()
-
-                plt.plot(data["ptc_mean"][:, i], spl(np.clip(data["ptc_mean"][:, i], fitter._nodes[0], fitter._nodes[-1])), "r.")
-                plt.plot(data["ptc_mean"][:, i], spl2(np.clip(data["ptc_mean"][:, i], fitter._nodes[0], fitter._nodes[-1])), "b+")
-                plt.show()
-
-
-
-            asdlkfhljlk
+                if fitIter == 0 and nFitIter > 1:
+                    weightPars = fitter.weight_pars
 
             # Confirm that the first parameter is 0, and set it to
             # exactly zero.
@@ -1955,31 +2019,54 @@ class LinearityDoubleSplineSolveTask(pipeBase.PipelineTask):
         linearizer.inputGroupingIndex[refAmpName] = data["grouping"].copy()
         linearizer.inputNormalization[refAmpName] = inputNorm.copy()
 
-        fitter = AstierSplineLinearityFitter(
-            absNodes,
-            data["grouping"].copy(),
-            absAbscissa,
-            absOrdinate,
-            mask=absMask,
-            log=self.log,
-            fit_offset=self.config.doAbsoluteSplineFitOffset,
-            fit_weights=self.config.doAbsoluteSplineFitWeights,
-            weight_pars_start=self.config.absoluteSplineFitWeightParsStart,
-            fit_temperature=self.config.doAbsoluteSplineFitTemperature,
-            temperature_scaled=temperatureValuesScaled,
-            max_signal_nearly_linear=absPtcTurnoff,
-            fit_temporal=self.config.doAbsoluteSplineFitTemporal,
-            mjd_scaled=inputMjdScaled,
-        )
-        p0 = fitter.estimate_p0(use_all_for_normalization=True)
-        pars = fitter.fit(
-            p0,
-            min_iter=self.config.absoluteSplineFitMinIter,
-            max_iter=self.config.absoluteSplineFitMaxIter,
-            max_rejection_per_iteration=self.config.absoluteSplineFitMaxRejectionPerIteration,
-            n_sigma_clip=self.config.absoluteNSigmaClipLinear,
-            n_outer_iter=2,
-        )
+        if self.config.doAbsoluteSplineFitWeights:
+            # Do 2 fit iterations ... first to get weights,
+            # second to refit.
+            nFitIter = 2
+        else:
+            nFitIter = 1
+
+        for fitIter in range(nFitIter):
+            if fitIter == 0:
+                weightPars = self.config.absoluteSplineFitWeightParsStart
+                ptcDegreeUse = 0
+                fitWeights = self.config.doAbsoluteSplineFitWeights
+            else:
+                fitWeights = False
+                ptcDegreeUse = self.config.absolutePtcDegree
+
+            fitter = AstierSplineLinearityFitter(
+                absNodes,
+                data["grouping"].copy(),
+                absAbscissa,
+                absOrdinate,
+                mask=absMask,
+                log=self.log,
+                fit_offset=self.config.doAbsoluteSplineFitOffset,
+                fit_weights=fitWeights,
+                weight_pars_start=weightPars,
+                fit_temperature=self.config.doAbsoluteSplineFitTemperature,
+                temperature_scaled=temperatureValuesScaled,
+                max_signal_nearly_linear=absPtcTurnoff,
+                fit_temporal=self.config.doAbsoluteSplineFitTemporal,
+                mjd_scaled=inputMjdScaled,
+                ptc_mean=data["ptc_mean"][:, refAmpIndex].copy(),
+                ptc_var=data["ptc_var"][:, refAmpIndex].copy(),
+                ptc_sigma_var=data["ptc_sigma_var"][:, refAmpIndex].copy(),
+                ptc_degree=ptcDegreeUse,
+            )
+            p0 = fitter.estimate_p0(use_all_for_normalization=True)
+            pars = fitter.fit(
+                p0,
+                min_iter=self.config.absoluteSplineFitMinIter,
+                max_iter=self.config.absoluteSplineFitMaxIter,
+                max_rejection_per_iteration=self.config.absoluteSplineFitMaxRejectionPerIteration,
+                n_sigma_clip=self.config.absoluteNSigmaClipLinear,
+                n_outer_iter=2,
+            )
+
+            if fitIter == 0 and nFitIter > 1:
+                weightPars = fitter.weight_pars
 
         # Confirm that the first parameter is 0, and set it to
         # exactly zero.
