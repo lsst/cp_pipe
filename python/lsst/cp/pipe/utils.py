@@ -1079,6 +1079,10 @@ class AstierSplineLinearityFitter:
         Array of PTC sigma_variance values.  Requird if ptc_degree > 0.
     ptc_degree : `int`, optional
         Degree of variance (PTC) polynomial.
+    curvature_tolerance : `float`, optional
+        Allowed total variation of the derivative of the spline (dimensionless)
+    n_curvature : `int`, optional
+        Grid size for cuavrture. Default is 10 points per node interval.
     """
     def __init__(
         self,
@@ -1102,6 +1106,8 @@ class AstierSplineLinearityFitter:
         ptc_var=None,
         ptc_sigma_var=None,
         ptc_degree=0,
+        curvature_tolerance=None,
+        n_curvature=None,
     ):
         self._pd = np.asarray(pd).copy()
         self._mu = np.asarray(mu).copy()
@@ -1125,14 +1131,22 @@ class AstierSplineLinearityFitter:
         if not np.all(np.diff(nodes) > 0):
             raise ValueError("Nodes must be sorted with no repeats.")
 
-        if ptc_degree > 0 and (ptc_mean is None or ptc_var is None or ptc_sigma_var is None):
-            raise ValueError("Must set ptc_mean/ptc_var/ptc_sigma_var arrays if ptc_degree > 0.")
-        elif ptc_degree <= 0:
+        require_ptc_data = (ptc_degree > 0) or (curvature_tolerance is not None)
+
+        if require_ptc_data and (ptc_mean is None or ptc_var is None or ptc_sigma_var is None):
+            raise ValueError("Must set ptc_mean/ptc_var/ptc_sigma_var arrays if ptc_degree > 0 "
+                             "or curvature_tolerance is set.")
+        elif not require_ptc_data:
             # Filler arrays; length is arbitrary.
             self._ptc_mean = np.zeros_like(self._mu)
             self._ptc_var = np.zeros_like(self._mu)
             self._ptc_sigma_var = np.zeros_like(self._mu)
+
         self._fit_ptc_coeff = ptc_degree > 0
+        self._sigma_slope = None
+
+        if self._fit_ptc_coeff and self._sigma_slope is not None:
+            raise ValueError("Cannot constrain with both ptc_degree and curvature_tolerance.")
 
         # Find the group indices.
         u_group_values = np.unique(self._grouping_values)
@@ -1168,6 +1182,12 @@ class AstierSplineLinearityFitter:
             max_signal_nearly_linear = self._mu[self.mask].max()
         self._max_signal_nearly_linear = max_signal_nearly_linear
         self._x_regularize = np.linspace(0.0, self._max_signal_nearly_linear, 100)
+
+        if curvature_tolerance is not None:
+            x_max = self._max_signal_nearly_linear
+            n = n_curvature if n_curvature is not None else max(200, 10 * len(self._nodes))
+            self._x_curv = np.linspace(0.0, min(x_max, self._nodes[-1]), n)
+            self._sigma_slope = curvature_tolerance / np.sqrt(n - 1)
 
         # Set up the indices for the fit parameters.
         self.par_indices = {
@@ -1677,6 +1697,12 @@ class AstierSplineLinearityFitter:
             ptc_r[~self._ptc_use] = 0.0
             ptc_r[self._ptc_use] /= self._ptc_sigma_var[self._ptc_use]
 
+        if self._sigma_slope is not None:
+            dS = spl.derivative(nu=1)(self._x_curv)
+            curv_resid = np.diff(dS) / self._sigma_slope
+        else:
+            curv_resid = np.zeros(0)
+
         constraint = [1e10 * np.mean(spl(np.clip(self._x_regularize, self._nodes[0], self._nodes[-1])))]
         # 0 should transform to 0
         constraint.append(spl(0)*1e10)
@@ -1689,7 +1715,7 @@ class AstierSplineLinearityFitter:
         else:
             extra_constraint = 0
 
-        return np.hstack([resid, ptc_r, constraint, extra_constraint])
+        return np.hstack([resid, ptc_r, constraint, curv_resid, extra_constraint])
 
     def _group_minfunc(self, group_pars):
         """Minimization function for initial group parameters.
