@@ -214,12 +214,6 @@ class LinearitySolveConfig(pipeBase.PipelineTaskConfig,
         doc="Maximum deviation from linear solution for Poissonian noise.",
         default=5.0,
     )
-    ptcDegree = pexConfig.Field(
-        dtype=int,
-        doc="Degree of additional constraint on variance (PTC) when fitting spline."
-            "Only valid if doSplineFitWeights is True.",
-        default=3,
-    )
     ignorePtcMask = pexConfig.Field(
         dtype=bool,
         doc="Ignore the expIdMask set by the PTC solver?",
