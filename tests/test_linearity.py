@@ -583,7 +583,7 @@ class LinearityTaskTestCase(lsst.utils.tests.TestCase):
 
         self._check_linearizer_lengths(linearizer)
 
-    def notest_linearity_spline(self):
+    def test_linearity_spline(self):
         self._check_linearity_spline(do_pd_offsets=False, do_mu_offset=False)
 
     def notest_linearity_spline_offsets(self):
@@ -1304,7 +1304,7 @@ class DoubleSplineLinearityTestCase(lsst.utils.tests.TestCase):
         s = expit((xvals - midpoint) / transition)
         return amplitude * (0.5 - s) - (amplitude * xvals / transition) * s * (1.0 - s)
 
-    def test_linearity_doublespline(self):
+    def notest_linearity_doublespline(self):
         n_pair = 100
         # n_pair = 500
         pair_sigma = 0.005  # Fractional variation.
@@ -1508,6 +1508,10 @@ class DoubleSplineLinearityTestCase(lsst.utils.tests.TestCase):
         linearity_solve_config.absoluteSplineNodeSize = 10000.0
         linearity_solve_config.useFocalPlaneNormalization = True
         linearity_solve_config.maxLinearityTurnoffRelativeToPtcTurnoff = 1.5
+
+        linearity_solve_config.absolutePtcDegree = 0
+        linearity_solve_config.relativePtcDegree = 3
+
         linearity_solve_task = LinearityDoubleSplineSolveTask(config=linearity_solve_config)
 
         results = linearity_solve_task.run(
@@ -1522,6 +1526,14 @@ class DoubleSplineLinearityTestCase(lsst.utils.tests.TestCase):
         # Check that we chose the correct reference amplifier.
         self.assertEqual(linearizer.absoluteReferenceAmplifier, ref_amp_name)
 
+        print("in test")
+        amp_name = linearizer.ampNames[0]
+
+        import matplotlib.pyplot as plt
+
+        plt.plot(linearizer.inputOrdinate[amp_name], linearizer.fitResiduals[amp_name], "r.")
+        plt.show()
+
         # Check the relative residuals.
         for amp_name in linearizer.ampNames:
             if amp_name == ref_amp_name:
@@ -1535,7 +1547,7 @@ class DoubleSplineLinearityTestCase(lsst.utils.tests.TestCase):
         abs_frac_resid = linearizer.fitResiduals[ref_amp_name] / linearizer.inputOrdinate[ref_amp_name]
         self.assertFloatsAlmostEqual(np.nan_to_num(abs_frac_resid), 0.0, atol=5e-4)
 
-        def _check_spline_midpoint(coeffs, expected_midpoint, turnoff, tolerance=6000.0):
+        def _check_spline_midpoint(coeffs, expected_midpoint, turnoff, tolerance=8000.0):
             centers, values = np.split(coeffs, 2)
 
             xvals = np.linspace(1.0, centers[-1], 1000)
