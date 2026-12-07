@@ -1123,6 +1123,9 @@ class AstierSplineLinearityFitter:
         self._ptc_mean = np.asarray(ptc_mean).copy()
         self._ptc_var = np.asarray(ptc_var).copy()
         self._ptc_sigma_var = np.asarray(ptc_sigma_var).copy()
+        # HACK THIS
+        if ptc_degree > 0:
+            ptc_degree = 2
         self._ptc_degree = ptc_degree
 
         self._nodes = nodes
@@ -1381,12 +1384,24 @@ class AstierSplineLinearityFitter:
 
         # Compute variance/PTC terms if required.
         if self._fit_ptc_coeff:
-            coeffs = np.polyfit(
-                self._ptc_mean[self._ptc_use],
-                self._ptc_var[self._ptc_use],
-                len(self.par_indices["ptc_coeff"]) - 1,
-            )
+            # coeffs = np.polyfit(
+            #     self._ptc_mean[self._ptc_use],
+            #     self._ptc_var[self._ptc_use],
+            #     len(self.par_indices["ptc_coeff"]) - 1,
+            # )
+            from scipy.optimize import least_squares
 
+            def errFunc(p, x, y):
+                return funcAstier(p, x) - y
+
+            parsIniPtc = [-2e-6, 1.5, 25.]
+
+            res = least_squares(
+                errFunc,
+                parsIniPtc,
+                args=(self._ptc_mean[self._ptc_use], self._ptc_var[self._ptc_use]),
+            )
+            coeffs = res.x
             p0[self.par_indices["ptc_coeff"]] = coeffs
 
         return p0
@@ -1464,7 +1479,11 @@ class AstierSplineLinearityFitter:
             spl_deriv = spl.derivative(nu=1)
             dfdmu = 1.0 - spl_deriv(ptc_mean_c)
             ptc_mean_corr = ptc_mean - spl(ptc_mean_c)
-            r = np.polyval(pars[par_indices["ptc_coeff"]], ptc_mean_corr) - ptc_var * dfdmu**2
+            # PTC Exponential Model
+            a00, gain, n2 = pars[par_indices["ptc_coeff"]]
+            model = 0.5/(a00*gain**2)*(np.exp(2*a00*ptc_mean_corr*gain) - 1) + n2/gain**2
+            r = model - ptc_var * dfdmu**2
+            # r = np.polyval(pars[par_indices["ptc_coeff"]], ptc_mean_corr) - ptc_var * dfdmu**2
         else:
             r = np.zeros_like(mu)
 
