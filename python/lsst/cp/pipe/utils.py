@@ -1702,7 +1702,7 @@ class AstierSplineLinearityFitter:
         else:
             curv_resid = np.zeros(0)
 
-        constraint = [1e10 * np.mean(spl(np.clip(self._x_regularize, self._nodes[0], self._nodes[-1])))]
+        constraint = [1e3 * np.mean(spl(np.clip(self._x_regularize, self._nodes[0], self._nodes[-1])))]
         # 0 should transform to 0
         constraint.append(spl(0)*1e10)
 
