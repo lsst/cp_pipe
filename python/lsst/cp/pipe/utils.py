@@ -1131,11 +1131,10 @@ class AstierSplineLinearityFitter:
         if not np.all(np.diff(nodes) > 0):
             raise ValueError("Nodes must be sorted with no repeats.")
 
-        require_ptc_data = (ptc_degree > 0) or (curvature_tolerance is not None)
+        require_ptc_data = (ptc_degree > 0)
 
         if require_ptc_data and (ptc_mean is None or ptc_var is None or ptc_sigma_var is None):
-            raise ValueError("Must set ptc_mean/ptc_var/ptc_sigma_var arrays if ptc_degree > 0 "
-                             "or curvature_tolerance is set.")
+            raise ValueError("Must set ptc_mean/ptc_var/ptc_sigma_var arrays if ptc_degree > 0")
         elif not require_ptc_data:
             # Filler arrays; length is arbitrary.
             self._ptc_mean = np.zeros_like(self._mu)
