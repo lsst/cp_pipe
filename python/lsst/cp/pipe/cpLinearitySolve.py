@@ -757,7 +757,7 @@ class LinearitySolveTask(pipeBase.PipelineTask):
                     ptcMean = inputPtc.rawMeans[ampName][ptcMask]
                     ptcVar = inputPtc.rawVars[ampName][ptcMask]
                     ptcSigmaVar = np.sqrt(2) * inputPtc.rawVars[ampName][ptcMask] / np.sqrt(
-                        inputPtc.nPixelCovariances[ampName][ptcMask]
+                        inputPtc.nPixelCovariances[ampName]
                     )
                 else:
                     ptcMean = None
