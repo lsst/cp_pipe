@@ -1849,7 +1849,7 @@ class LinearityDoubleSplineSolveTask(pipeBase.PipelineTask):
                     fitWeights = self.config.doRelativeSplineFitWeights
                 else:
                     fitWeights = False
-                    if self.relativeSplineCurvatureSmoothingFactor is not None:
+                    if self.config.relativeSplineCurvatureSmoothingFactor is not None:
                         p = np.nanmedian(data["ptc_sigma_var"][:, i])
                         curvatureTolerance = self.config.relativeSplineCurvatureSmoothingFactor * 0.5 * p
                     else:
