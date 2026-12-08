@@ -1477,7 +1477,6 @@ class LinearityDoubleSplineSolveTask(pipeBase.PipelineTask):
                 Provenance data for the new calibration
                 (`lsst.ip.isr.IsrProvenance`).
         """
-        raise RuntimeError("NO TEST NOW")
         detector = camera[inputPtc.metadata["DETECTOR"]]
 
         binnedImagesHandleDict = {
