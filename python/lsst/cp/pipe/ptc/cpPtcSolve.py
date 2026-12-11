@@ -1233,6 +1233,13 @@ class PhotonTransferCurveSolveTask(pipeBase.PipelineTask):
             modelWithRolloff = funcAstierWithRolloff(pars, meanVec[pointsToFit])
             residual = np.fabs(modelWithRolloff / modelWithoutRolloff - 1)
             acceptablePoints = np.argwhere(residual <= self.config.maxPtcRolloffDeviation)
+            if len(acceptablePoints) == 0:
+                self.log.warning(
+                    "Fit with saturation roll off model had unacceptable residuals for amp %s.",
+                    ampName,
+                )
+                continue
+
             lastGoodIndex = acceptablePoints[-1]
             rolloff = meanVec[pointsToFit][lastGoodIndex][0]
             rolloff = min(rolloff, preTurnoff)
