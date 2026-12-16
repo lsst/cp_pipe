@@ -313,6 +313,12 @@ class LinearitySolveConfig(pipeBase.PipelineTaskConfig,
         doc="Fit linearity weight parameters in the spline fit.",
         default=False,
     )
+    useSplineGroupWeights = pexConfig.Field(
+        dtype=bool,
+        doc="Use per-group weight parameters in the spline fit. If this is set, "
+            "splineFitWeightParsStart is not used.",
+        default=False,
+    )
     splineFitWeightParsStart = pexConfig.ListField(
         dtype=float,
         doc="Starting parameters for weight fit, if doSplineFitWeights=True. "
@@ -766,7 +772,10 @@ class LinearitySolveTask(pipeBase.PipelineTask):
 
                 for fitIter in range(nFitIter):
                     if fitIter == 0:
-                        weightPars = self.config.splineFitWeightParsStart
+                        if not self.config.useSplineGroupWeights:
+                            weightPars = self.config.splineFitWeightParsStart
+                        else:
+                            weightPars = None
                         ptcDegreeUse = 0
                         fitWeights = self.config.doSplineFitWeights
                     else:
@@ -782,6 +791,7 @@ class LinearitySolveTask(pipeBase.PipelineTask):
                         log=self.log,
                         fit_offset=self.config.doSplineFitOffset,
                         fit_weights=fitWeights,
+                        use_group_weights=self.config.useSplineGroupWeights,
                         weight_pars_start=weightPars,
                         fit_temperature=self.config.doSplineFitTemperature,
                         temperature_scaled=temperatureValuesScaled,
@@ -1268,6 +1278,12 @@ class LinearityDoubleSplineSolveConfig(
         doc="Fit linearity weight parameters in the absolute spline fit.",
         default=False,
     )
+    useAbsoluteSplineGroupWeights = pexConfig.Field(
+        dtype=bool,
+        doc="Use per-group weight parameters in the absolute spline fit. If this is set, "
+            "absoluteSplineFitWeightParsStart is not used.",
+        default=False,
+    )
     absoluteSplineFitWeightParsStart = pexConfig.ListField(
         dtype=float,
         doc="Starting parameters for weight fit, if doAbsoluteSplineFitWeights=True. "
@@ -1360,6 +1376,12 @@ class LinearityDoubleSplineSolveConfig(
     doRelativeSplineFitWeights = pexConfig.Field(
         dtype=bool,
         doc="Fit linearity weight parameters in the relative spline fit.",
+        default=False,
+    )
+    useRelativeSplineGroupWeights = pexConfig.Field(
+        dtype=bool,
+        doc="Use per-group weight parameters in the relative spline fit. If this is set, "
+            "relativeSplineFitWeightParsStart is not used.",
         default=False,
     )
     relativeSplineFitWeightParsStart = pexConfig.ListField(
@@ -1844,7 +1866,10 @@ class LinearityDoubleSplineSolveTask(pipeBase.PipelineTask):
 
             for fitIter in range(nFitIter):
                 if fitIter == 0:
-                    weightPars = self.config.relativeSplineFitWeightParsStart
+                    if not self.config.useRelativeSplineGroupWeights:
+                        weightPars = self.config.relativeSplineFitWeightParsStart
+                    else:
+                        weightPars = False
                     curvatureTolerance = None
                     fitWeights = self.config.doRelativeSplineFitWeights
                 else:
@@ -1863,6 +1888,7 @@ class LinearityDoubleSplineSolveTask(pipeBase.PipelineTask):
                     mask=relMask,
                     fit_offset=False,
                     fit_weights=fitWeights,
+                    use_group_weights=self.config.useRelativeSplineGroupWeights,
                     fit_temperature=False,
                     max_signal_nearly_linear=ptcTurnoff,
                     fit_temporal=False,
@@ -2021,7 +2047,10 @@ class LinearityDoubleSplineSolveTask(pipeBase.PipelineTask):
 
         for fitIter in range(nFitIter):
             if fitIter == 0:
-                weightPars = self.config.absoluteSplineFitWeightParsStart
+                if not self.config.useAbsoluteSplineGroupWeights:
+                    weightPars = self.config.absoluteSplineFitWeightParsStart
+                else:
+                    weightPars = None
                 ptcDegreeUse = 0
                 fitWeights = self.config.doAbsoluteSplineFitWeights
             else:
@@ -2038,6 +2067,7 @@ class LinearityDoubleSplineSolveTask(pipeBase.PipelineTask):
                 fit_offset=self.config.doAbsoluteSplineFitOffset,
                 fit_weights=fitWeights,
                 weight_pars_start=weightPars,
+                use_group_weights=self.config.useAbsoluteSplineGroupWeights,
                 fit_temperature=self.config.doAbsoluteSplineFitTemperature,
                 temperature_scaled=temperatureValuesScaled,
                 max_signal_nearly_linear=absPtcTurnoff,

@@ -1050,6 +1050,8 @@ class AstierSplineLinearityFitter:
         Fit a constant offset to allow for light leaks?
     fit_weights : `bool`, optional
         Fit for the weight parameters?
+    use_group_weights : `bool`, optional
+        Use per-group weights?  If True, weight_pars_start is ignored.
     weight_pars_start : `list` [ `float` ]
         Iterable of 2 weight parameters for weighed fit. These will
         be used as input if the weight parameters are not fit.
@@ -1094,6 +1096,7 @@ class AstierSplineLinearityFitter:
         log=None,
         fit_offset=True,
         fit_weights=False,
+        use_group_weights=False,
         weight_pars_start=[1.0, 0.0],
         fit_temperature=False,
         temperature_scaled=None,
@@ -1115,7 +1118,12 @@ class AstierSplineLinearityFitter:
         self.log = log if log else logging.getLogger(__name__)
         self._fit_offset = fit_offset
         self._fit_weights = fit_weights
-        self._weight_pars = weight_pars_start
+        self._use_group_weights = use_group_weights
+        if self._use_group_weights and self._fit_weights:
+            # Start at 1s if we are fitting group weights.
+            self._weight_pars = np.ones(len(np.unique(self._grouping_values)))
+        else:
+            self._weight_pars = weight_pars_start
         self._fit_temperature = fit_temperature
         self._fit_temporal = fit_temporal
         self._max_frac_correction = max_frac_correction
@@ -1163,7 +1171,14 @@ class AstierSplineLinearityFitter:
             _mask = np.ones(len(mu), dtype=np.bool_)
         else:
             _mask = mask
-        self._w = self.compute_weights(self._weight_pars, self._mu, _mask)
+
+        self._input_mask = _mask.copy()
+        self._outlier = np.zeros_like(self._input_mask)
+
+        if self._use_group_weights:
+            self._w = self.compute_group_weights(self.group_indices, self._weight_pars, self._mu, _mask)
+        else:
+            self._w = self.compute_weights(self._weight_pars, self._mu, _mask)
 
         if temperature_scaled is None:
             temperature_scaled = np.zeros(len(self._mu))
@@ -1257,6 +1272,18 @@ class AstierSplineLinearityFitter:
 
         return w
 
+    @staticmethod
+    def compute_group_weights(group_indices, weight_pars, mu, mask):
+        w = np.zeros(len(mask))
+
+        for i, indices in enumerate(group_indices):
+            w[indices] = 1. / weight_pars[i]
+
+        w[~mask] = 0.0
+
+        return w
+
+    # UPDATE THIS ....
     def update_noise(self, r, mu, weight_pars):
         """ML estimate of (a, b) in sigma^2 = a^2 + b^2/mu from residuals r."""
         mu = np.clip(mu, 1.0, None)
@@ -1268,6 +1295,16 @@ class AstierSplineLinearityFitter:
 
         # Return linear a, b
         return np.exp(minimize(nll, lp0, method="Nelder-Mead").x)
+
+    def update_group_noise(self, ratio_model):
+        """DOCSTRING NEEDED"""
+        weight_pars = np.zeros(self.ngroup)
+        for i, indices in enumerate(self.group_indices):
+            good = indices[self.mask[indices]]
+            r = ratio_model[good] - 1.0
+            weight_pars[i] = np.clip(median_abs_deviation(r, scale="normal"), 1e-6, None)
+
+        return weight_pars
 
     @property
     def weight_pars(self):
@@ -1483,7 +1520,6 @@ class AstierSplineLinearityFitter:
             a00, gain, n2 = pars[par_indices["ptc_coeff"]]
             model = 0.5/(a00*gain**2)*(np.exp(2*a00*ptc_mean_corr*gain) - 1) + n2/gain**2
             r = model - ptc_var * dfdmu**2
-            # r = np.polyval(pars[par_indices["ptc_coeff"]], ptc_mean_corr) - ptc_var * dfdmu**2
         else:
             r = np.zeros_like(mu)
 
@@ -1541,6 +1577,9 @@ class AstierSplineLinearityFitter:
         init_params = p0
         for j in range(n_outer_iter):
             self.log.info("Starting outer iteration %d", j)
+
+            seen = set()
+
             for k in range(max_iter):
                 params, cov_params, _, msg, ierr = leastsq(
                     self,
@@ -1551,49 +1590,82 @@ class AstierSplineLinearityFitter:
                 )
                 init_params = params.copy()
 
-                # We need to cut off the constraints at the end (there are more
-                # residuals than data points.)
-                res = self(params)[: len(self._w)]
-                std_res = median_abs_deviation(res[self.good_points], scale="normal")
-                sample = len(self.good_points)
-
-                # We don't want to reject too many outliers at once.
-                if sample > max_rejection_per_iteration:
-                    sres = np.sort(np.abs(res))
-                    cut = max(sres[-max_rejection_per_iteration], std_res*n_sigma_clip)
-                else:
-                    cut = std_res*n_sigma_clip
-
-                outliers = np.abs(res) > cut
-                self._w[outliers] = 0
-                if outliers.sum() != 0:
-                    self.log.info(
-                        "After iteration %d there are %d outliers (of %d).",
-                        k,
-                        outliers.sum(),
-                        sample,
-                    )
-                elif k >= min_iter:
-                    self.log.info("After iteration %d there are no more outliers.", k)
-                    break
+                ratio_model = self.compute_ratio_model(
+                    self._nodes,
+                    self.group_indices,
+                    self.par_indices,
+                    params,
+                    self._pd,
+                    self._mu,
+                    self._ptc_mean,
+                    self._ptc_var,
+                    self._temperature_scaled,
+                    self._mjd_scaled,
+                )
 
                 if self._fit_weights:
-                    # If we are fitting the weights, update them here.
-                    ratio_model = self.compute_ratio_model(
-                        self._nodes,
+                    # 1. Update per-group noise from the current good points.
+                    if self._use_group_weights:
+                        self._weight_pars = self.update_group_noise(ratio_model)
+                    else:
+                        r = (ratio_model - 1.0)[self.mask]
+                        self._weight_pars = self.update_noise(r, self._mu[self.mask], self._weight_pars)
+
+                # 2. Normalized residuals for ALL input points, including
+                #    current outliers.
+                if self._use_group_weights:
+                    w_all = self.compute_group_weights(
                         self.group_indices,
-                        self.par_indices,
-                        params,
-                        self._pd,
+                        self._weight_pars,
                         self._mu,
-                        self._ptc_mean,
-                        self._ptc_var,
-                        self._temperature_scaled,
-                        self._mjd_scaled,
+                        self.mask,
                     )
-                    r = (ratio_model - 1.0)[self.mask]
-                    self._weight_pars = self.update_noise(r, self._mu[self.mask], self._weight_pars)
+                else:
+                    w_all = self.compute_weights(self._weight_pars, self._mu, self.mask)
+
+                z = w_all * (ratio_model - 1.0)
+
+                # 3. Re-decide outliers from scratch, so points can be
+                #    reinstated.
+                new_out = self._input_mask & (np.abs(z) > n_sigma_clip)
+
+                key = new_out.tobytes()
+                if key in seen and k > min_iter:
+                    self.log.info("Outlier mask cycling at iteration %d; stopping.", k)
+                    changed = False
+                else:
+                    seen.add(key)
+
+                    # Limit how many new rejections happen per pass.
+                    newly = new_out & ~self._outlier
+                    if newly.sum() > max_rejection_per_iteration:
+                        thresh = np.sort(np.abs(z[newly]))[-max_rejection_per_iteration]
+                        new_out &= ~newly | (np.abs(z) >= thresh)
+
+                    changed = np.any(new_out != self._outlier)
+                    if changed:
+                        self.log.info(
+                            "After iteration %d there are %d outliers (of %d).",
+                            k,
+                            new_out.sum(),
+                            len(self.good_points),
+                        )
+                    else:
+                        self.log.info("After iteration %d there are no more outliers.", k)
+
+                self._outlier = new_out
+                if self._use_group_weights:
+                    self._w = self.compute_group_weights(
+                        self.group_indices,
+                        self._weight_pars,
+                        self._mu,
+                        self.mask,
+                    )
+                else:
                     self._w = self.compute_weights(self._weight_pars, self._mu, self.mask)
+
+                if not changed and k >= min_iter:
+                    break
 
             # Reset for next "outer" iteration, if doing them.
             if n_outer_iter > 1:
@@ -1654,7 +1726,7 @@ class AstierSplineLinearityFitter:
 
     @property
     def mask(self):
-        return (self._w > 0)
+        return self._input_mask & ~self._outlier
 
     @property
     def good_points(self):
