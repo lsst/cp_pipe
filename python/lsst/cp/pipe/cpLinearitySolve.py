@@ -346,11 +346,11 @@ class LinearitySolveConfig(pipeBase.PipelineTaskConfig,
         doc="Fit a linear temporal parameter coefficient in spline fit?",
         default=False,
     )
-    ptcDegree = pexConfig.Field(
-        dtype=int,
-        doc="Degree of additional constraint on variance (PTC) when fitting spline. "
-            "Turn off by setting to <= 0.",
-        default=0,
+    doSplineFitPtc = pexConfig.Field(
+        dtype=bool,
+        doc="Use the PTC data as an additional constraint on the linearizer "
+            "(using Astier expenential approximation model.",
+        default=False,
     )
     useLinearizerPtc = pexConfig.Field(
         dtype=bool,
@@ -377,8 +377,8 @@ class LinearitySolveConfig(pipeBase.PipelineTaskConfig,
                 raise ValueError("If doAutoGrouping is True and autoGroupingUseExptime is False, then "
                                  "usePhotodiode must be True.")
 
-        if self.ptcDegree > 0 and not self.doSplineFitWeights:
-            raise ValueError("Must set doSplineFitWeights=True if ptcDegree > 0.")
+        if self.doSplineFitPtc and not self.doSplineFitWeights:
+            raise ValueError("Must set doSplineFitWeights=True if doSplineFitPtc.")
 
 
 class LinearitySolveTask(pipeBase.PipelineTask):
@@ -758,7 +758,7 @@ class LinearitySolveTask(pipeBase.PipelineTask):
                 else:
                     nFitIter = 1
 
-                if self.config.ptcDegree > 0:
+                if self.config.doSplineFitPtc:
                     ptcMask = inputPtc.expIdMask[ampName]
                     ptcMean = inputPtc.rawMeans[ampName][ptcMask]
                     ptcVar = inputPtc.rawVars[ampName][ptcMask]
@@ -776,11 +776,11 @@ class LinearitySolveTask(pipeBase.PipelineTask):
                             weightPars = self.config.splineFitWeightParsStart
                         else:
                             weightPars = None
-                        ptcDegreeUse = 0
+                        fitPtcCoeff = False
                         fitWeights = self.config.doSplineFitWeights
                     else:
+                        fitPtcCoeff = self.config.doSplineFitPtc
                         fitWeights = False
-                        ptcDegreeUse = self.config.ptcDegree
 
                     fitter = AstierSplineLinearityFitter(
                         nodes,
@@ -801,7 +801,7 @@ class LinearitySolveTask(pipeBase.PipelineTask):
                         ptc_mean=ptcMean,
                         ptc_var=ptcVar,
                         ptc_sigma_var=ptcSigmaVar,
-                        ptc_degree=ptcDegreeUse,
+                        fit_ptc_coeff=fitPtcCoeff,
                     )
                     p0 = fitter.estimate_p0(use_all_for_normalization=True)
                     pars = fitter.fit(
@@ -1262,11 +1262,11 @@ class LinearityDoubleSplineSolveConfig(
         doc="Sigma-clipping for absolute spline solution.",
         default=5.0,
     )
-    absolutePtcDegree = pexConfig.Field(
-        dtype=int,
-        doc="Degree of additional constrain on variance (PTC) when fitting absolute spline. "
-            "Turn off by setting to <= 0. Only valid if doRelativeSplineFitWeights is True.",
-        default=0,
+    doAbsoluteSplineFitPtc = pexConfig.Field(
+        dtype=bool,
+        doc="Use the PTC data as an additional constraint on the absolute linearizer "
+            "(using Astier expenential approximation model.",
+        default=False,
     )
     doAbsoluteSplineFitOffset = pexConfig.Field(
         dtype=bool,
@@ -1416,8 +1416,8 @@ class LinearityDoubleSplineSolveConfig(
                 raise ValueError("If doAutoGrouping is True and autoGroupingUseExptime is False, then "
                                  "usePhotodiode must be True.")
 
-        if self.absolutePtcDegree > 0 and not self.doAbsoluteSplineFitWeights:
-            raise ValueError("Must set doAbsoluteSplineFitWeights=True if absolutePtcDegree > 0.")
+        if self.doAbsoluteSplineFitPtc and not self.doAbsoluteSplineFitWeights:
+            raise ValueError("Must set doAbsoluteSplineFitWeights=True if doAbsoluteSplineFitPtc is True.")
         if self.relativeSplineCurvatureSmoothingFactor and not self.doRelativeSplineFitWeights:
             raise ValueError(
                 "Must set doRelativeSplineFitWeights=True if relativeSplineCurvatureSmoothingFactor is set."
@@ -1896,7 +1896,7 @@ class LinearityDoubleSplineSolveTask(pipeBase.PipelineTask):
                     # Put a cap on the maximum correction in absolute value.
                     max_frac_correction=np.inf,
                     max_correction=10_000.0,
-                    ptc_degree=0,
+                    fit_ptc_coeff=False,
                     curvature_tolerance=curvatureTolerance,
                 )
                 p0 = fitter.estimate_p0()
@@ -2051,11 +2051,11 @@ class LinearityDoubleSplineSolveTask(pipeBase.PipelineTask):
                     weightPars = self.config.absoluteSplineFitWeightParsStart
                 else:
                     weightPars = None
-                ptcDegreeUse = 0
+                fitPtcCoeff = False
                 fitWeights = self.config.doAbsoluteSplineFitWeights
             else:
+                fitPtcCoeff = self.config.doAbsoluteSplineFitPtc
                 fitWeights = False
-                ptcDegreeUse = self.config.absolutePtcDegree
 
             fitter = AstierSplineLinearityFitter(
                 absNodes,
@@ -2076,7 +2076,7 @@ class LinearityDoubleSplineSolveTask(pipeBase.PipelineTask):
                 ptc_mean=data["ptc_mean"][:, refAmpIndex].copy(),
                 ptc_var=data["ptc_var"][:, refAmpIndex].copy(),
                 ptc_sigma_var=data["ptc_sigma_var"][:, refAmpIndex].copy(),
-                ptc_degree=ptcDegreeUse,
+                fit_ptc_coeff=fitPtcCoeff,
             )
             p0 = fitter.estimate_p0(use_all_for_normalization=True)
             pars = fitter.fit(
