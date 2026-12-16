@@ -1074,13 +1074,14 @@ class AstierSplineLinearityFitter:
     max_correction : `float`, optional
         Maximum correction (unscaled).
     ptc_mean : `np.ndarray` (N,), optional
-        Array of PTC mean values.  Required if ptc_degree > 0.
+        Array of PTC mean values.  Required if fit_ptc_coeff is True.
     ptc_var : `np.ndarray` (N,), optional
-        Array of PTC variance values.  Required if ptc_degree > 0.
+        Array of PTC variance values.  Required if fit_ptc_coeff is True.
     ptc_sigma_var : `np.ndarray` (N,), optional
-        Array of PTC sigma_variance values.  Requird if ptc_degree > 0.
-    ptc_degree : `int`, optional
-        Degree of variance (PTC) polynomial.
+        Array of PTC sigma_variance values.  Required if fit_ptc_coeff is True.
+    fit_ptc_coeff : `int`, optional
+        Use PTC data as an additional constraint (using Astier exponential
+        approximation model).
     curvature_tolerance : `float`, optional
         Allowed total variation of the derivative of the spline (dimensionless)
     n_curvature : `int`, optional
@@ -1108,7 +1109,7 @@ class AstierSplineLinearityFitter:
         ptc_mean=None,
         ptc_var=None,
         ptc_sigma_var=None,
-        ptc_degree=0,
+        fit_ptc_coeff=False,
         curvature_tolerance=None,
         n_curvature=None,
     ):
@@ -1131,10 +1132,7 @@ class AstierSplineLinearityFitter:
         self._ptc_mean = np.asarray(ptc_mean).copy()
         self._ptc_var = np.asarray(ptc_var).copy()
         self._ptc_sigma_var = np.asarray(ptc_sigma_var).copy()
-        # HACK THIS
-        if ptc_degree > 0:
-            ptc_degree = 2
-        self._ptc_degree = ptc_degree
+        self._fit_ptc_coeff = fit_ptc_coeff
 
         self._nodes = nodes
         if nodes[0] != 0.0:
@@ -1142,21 +1140,16 @@ class AstierSplineLinearityFitter:
         if not np.all(np.diff(nodes) > 0):
             raise ValueError("Nodes must be sorted with no repeats.")
 
-        require_ptc_data = (ptc_degree > 0)
-
-        if require_ptc_data and (ptc_mean is None or ptc_var is None or ptc_sigma_var is None):
-            raise ValueError("Must set ptc_mean/ptc_var/ptc_sigma_var arrays if ptc_degree > 0")
-        elif not require_ptc_data:
+        if self._fit_ptc_coeff and (ptc_mean is None or ptc_var is None or ptc_sigma_var is None):
+            raise ValueError("Must set ptc_mean/ptc_var/ptc_sigma_var arrays if use_ptc is True")
+        elif not self._fit_ptc_coeff:
             # Filler arrays; length is arbitrary.
             self._ptc_mean = np.zeros_like(self._mu)
             self._ptc_var = np.zeros_like(self._mu)
             self._ptc_sigma_var = np.zeros_like(self._mu)
 
-        self._fit_ptc_coeff = ptc_degree > 0
-        self._sigma_slope = None
-
-        if self._fit_ptc_coeff and self._sigma_slope is not None:
-            raise ValueError("Cannot constrain with both ptc_degree and curvature_tolerance.")
+        if self._fit_ptc_coeff and curvature_tolerance is not None:
+            raise ValueError("Cannot constrain with both use_ptc_constraint and curvature_tolerance.")
 
         # Find the group indices.
         u_group_values = np.unique(self._grouping_values)
@@ -1200,6 +1193,7 @@ class AstierSplineLinearityFitter:
         self._max_signal_nearly_linear = max_signal_nearly_linear
         self._x_regularize = np.linspace(0.0, self._max_signal_nearly_linear, 100)
 
+        self._sigma_slope = None
         if curvature_tolerance is not None:
             x_max = self._max_signal_nearly_linear
             n = n_curvature if n_curvature is not None else max(200, 10 * len(self._nodes))
@@ -1237,7 +1231,7 @@ class AstierSplineLinearityFitter:
                 + len(self.par_indices["temperature_coeff"])
             )
         if self._fit_ptc_coeff:
-            self.par_indices["ptc_coeff"] = np.arange(self._ptc_degree + 1) + (
+            self.par_indices["ptc_coeff"] = np.arange(3) + (
                 len(self.par_indices["values"])
                 + len(self.par_indices["groups"])
                 + len(self.par_indices["offset"])
@@ -1283,9 +1277,25 @@ class AstierSplineLinearityFitter:
 
         return w
 
-    # UPDATE THIS ....
     def update_noise(self, r, mu, weight_pars):
-        """ML estimate of (a, b) in sigma^2 = a^2 + b^2/mu from residuals r."""
+        """Estimate noise for a two-parameter noise model.
+
+        This estimates (a, b) in sigma^2 = a^2 + b^2/mu.
+
+        Parameters
+        ----------
+        r : `np.ndarray`
+            Residual array.
+        mu : `np.ndarray`
+            Array of mu values.
+        weight_pars : `np.ndarray` (2,)
+            Input weight parameters (initial guess).
+
+        Returns
+        -------
+        weight_pars : `np.ndarray` (2,)
+            Array of (a, b) weight parameters.
+        """
         mu = np.clip(mu, 1.0, None)
         lp0 = np.log(np.clip(np.abs(weight_pars), 1e-12, None))
 
@@ -1297,7 +1307,21 @@ class AstierSplineLinearityFitter:
         return np.exp(minimize(nll, lp0, method="Nelder-Mead").x)
 
     def update_group_noise(self, ratio_model):
-        """DOCSTRING NEEDED"""
+        """Esitmate per-group noise using robust MAD.
+
+        Each group has a constant noise (to be used as 1/par) in
+        ratio space.
+
+        Parameters
+        ----------
+        ratio_model : `np.ndarray`
+            Array of ratio between the measurements and the model.
+
+        Returns
+        -------
+        weight_pars : `np.ndarray`
+            Weight parameters, 1 per group.
+        """
         weight_pars = np.zeros(self.ngroup)
         for i, indices in enumerate(self.group_indices):
             good = indices[self.mask[indices]]
@@ -1421,11 +1445,6 @@ class AstierSplineLinearityFitter:
 
         # Compute variance/PTC terms if required.
         if self._fit_ptc_coeff:
-            # coeffs = np.polyfit(
-            #     self._ptc_mean[self._ptc_use],
-            #     self._ptc_var[self._ptc_use],
-            #     len(self.par_indices["ptc_coeff"]) - 1,
-            # )
             from scipy.optimize import least_squares
 
             def errFunc(p, x, y):
@@ -1755,7 +1774,9 @@ class AstierSplineLinearityFitter:
         if self._fit_offset:
             dof -= 1
         if self._fit_ptc_coeff:
-            dof -= (self._ptc_degree + 1)
+            dof -= 3
+        if self._fit_weights:
+            dof -= len(self._weight_pars)
 
         return chisq/dof
 
