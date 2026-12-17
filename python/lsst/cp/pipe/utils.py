@@ -1637,12 +1637,16 @@ class AstierSplineLinearityFitter:
                         self.group_indices,
                         self._weight_pars,
                         self._mu,
-                        self.mask,
+                        self._input_mask,
                     )
                 else:
-                    w_all = self.compute_weights(self._weight_pars, self._mu, self.mask)
+                    w_all = self.compute_weights(self._weight_pars, self._mu, self._input_mask)
 
                 z = w_all * (ratio_model - 1.0)
+                if not self._fit_weights:
+                    # Weights are not calibrated in sigma units; normalize
+                    # by the robust scatter of the good points.
+                    z /= median_abs_deviation(z[self.mask], scale="normal")
 
                 # 3. Re-decide outliers from scratch, so points can be
                 #    reinstated.
