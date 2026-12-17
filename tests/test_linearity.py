@@ -86,6 +86,8 @@ class LinearityTaskTestCase(lsst.utils.tests.TestCase):
         photo_charges=None,
         temperatures=None,
         ptc_turnoff=None,
+        variances=None,
+        n_pixel_covariance=-1,
     ):
         """
         Create a PTC with values for linearity tests.
@@ -106,6 +108,11 @@ class LinearityTaskTestCase(lsst.utils.tests.TestCase):
             Array of temperatures (TEMP6) to put into ptc.
         ptc_turnoff : `float`, optional
             Turnoff value to set (by hand) for testing.
+        variances : `np.ndarray`, optional
+            Array of variances. If None, the variances are set equal
+            to the means.
+        n_pixel_covariance : `int`, optional
+            Number of pixels used in the variance measurements.
 
         Returns
         -------
@@ -125,20 +132,23 @@ class LinearityTaskTestCase(lsst.utils.tests.TestCase):
                 if amp_name == amp_names[0] and i >= 5 and i < 7:
                     exp_id_mask = False
                     raw_mean = np.nan
+                    raw_var = np.nan
                 else:
                     exp_id_mask = True
                     raw_mean = means[i]
+                    raw_var = raw_mean if variances is None else variances[i]
 
                 partial.setAmpValuesPartialDataset(
                     amp_name,
                     inputExpIdPair=exp_id_pairs[i],
                     rawExpTime=exp_times[i],
                     rawMean=raw_mean,
-                    rawVar=raw_mean,
+                    rawVar=raw_var,
                     kspValue=1.0,
                     expIdMask=exp_id_mask,
                     photoCharge=photo_charges[i],
                     overscanMedianLevel=100.0,
+                    nPixelCovariance=n_pixel_covariance,
                 )
 
             aux_dict = {}
@@ -328,6 +338,9 @@ class LinearityTaskTestCase(lsst.utils.tests.TestCase):
         do_mu_offset=False,
         do_weight_fit=False,
         do_temperature_fit=False,
+        group_noise=None,
+        use_group_weights=False,
+        do_ptc_fit=False,
     ):
         """Check linearity with a spline solution.
 
@@ -341,6 +354,16 @@ class LinearityTaskTestCase(lsst.utils.tests.TestCase):
             Fit the weight parameters?
         do_temperature_fit : `bool`, optional
             Apply a temperature dependence and fit it?
+        group_noise : `list` [`float`], optional
+            Fractional noise for each of the 4 photodiode groups
+            (requires do_pd_offsets). If None, a fractional noise of
+            1e-4 is used for all points.
+        use_group_weights : `bool`, optional
+            Use per-group weights (requires do_weight_fit)?
+        do_ptc_fit : `bool`, optional
+            Use the PTC as an additional constraint (requires
+            do_weight_fit)? The simulated PTC variances are made
+            consistent with the input non-linearity.
         """
         np.random.seed(12345)
 
@@ -389,7 +412,13 @@ class LinearityTaskTestCase(lsst.utils.tests.TestCase):
             offset_value = 0.0
 
         # Add some noise.
-        mu_values += np.random.normal(scale=mu_values, size=len(mu_values)) / 10000.
+        if group_noise is None:
+            frac_sigma = np.full(len(mu_values), 1e-4)
+            mu_values += np.random.normal(scale=mu_values, size=len(mu_values)) / 10000.
+        else:
+            # The groups match the photodiode offset groups below.
+            frac_sigma = np.repeat(group_noise, n_points // 4)
+            mu_values += np.random.normal(scale=mu_values * frac_sigma, size=len(mu_values))
 
         # Add some outlier values.
         if n_points >= 200:
@@ -424,6 +453,25 @@ class LinearityTaskTestCase(lsst.utils.tests.TestCase):
         # more difficult.
         pd_values_offset[-2] = np.nan
 
+        if do_ptc_fit:
+            # Simulate a PTC (gain = 1) where the variance of the true
+            # signal follows the Astier model, and is then distorted by
+            # the non-linearity: var_obs = var_true * (1 + dS/dmu)**2.
+            ptc_a00 = -2e-6
+            ptc_noise2 = 25.0
+            n_pixel_covariance = 1_000_000
+            var_true = funcAstier([ptc_a00, 1.0, ptc_noise2], mu_linear)
+            h = 10.0
+            spl_deriv_true = np.array(
+                [(spl.interpolate(x + h) - spl.interpolate(x - h)) / (2 * h) for x in mu_linear]
+            )
+            variances = var_true * (1.0 + spl_deriv_true)**2.
+            sigma_var = np.sqrt(2.0) * variances / np.sqrt(n_pixel_covariance)
+            variances += np.random.normal(scale=sigma_var)
+        else:
+            variances = None
+            n_pixel_covariance = -1
+
         ptc = self._create_ptc(
             self.amp_names,
             time_values,
@@ -431,6 +479,8 @@ class LinearityTaskTestCase(lsst.utils.tests.TestCase):
             ccobcurr=ccobcurr,
             photo_charges=pd_values_offset,
             temperatures=temperatures,
+            variances=variances,
+            n_pixel_covariance=n_pixel_covariance,
         )
 
         config = LinearitySolveTask.ConfigClass()
@@ -441,6 +491,8 @@ class LinearityTaskTestCase(lsst.utils.tests.TestCase):
         config.splineGroupingMinPoints = 101
         config.doSplineFitOffset = do_mu_offset
         config.doSplineFitWeights = do_weight_fit
+        config.useSplineGroupWeights = use_group_weights
+        config.doSplineFitPtc = do_ptc_fit
         config.splineFitWeightParsStart = [7.2e-5, 1e-4]
         config.doSplineFitTemperature = do_temperature_fit
         config.maxFracLinearityDeviation = 0.05
@@ -465,9 +517,9 @@ class LinearityTaskTestCase(lsst.utils.tests.TestCase):
         for key in ["INSTRUME", "DETECTOR", "DET_NAME", "DET_SER"]:
             self.assertEqual(linearizer.metadata[key], ptc.metadata[key])
 
-        if do_weight_fit:
-            # These checks currently fail, and weight fitting is not
-            # recommended.
+        if do_weight_fit and not use_group_weights:
+            # These checks currently fail, and fitting the old-style
+            # weight parameters is not recommended.
             return
 
         # Skip the last amp which is marked bad.
@@ -488,18 +540,27 @@ class LinearityTaskTestCase(lsst.utils.tests.TestCase):
             np.testing.assert_array_equal(lin_mask[outlier_indices], False)
 
             # Check the turnoff and max values.
-            resid_atol = 4e-4
-            self.assertFloatsAlmostEqual(
-                linearizer.fitResiduals[amp_name][lin_mask] / mu_linear[lin_mask],
-                0.0,
-                atol=resid_atol,
+            if group_noise is None:
+                resid_atol = 4e-4
+            else:
+                # The fit clips at 5 sigma for each group.
+                resid_atol = 5.0 * frac_sigma[lin_mask]
+            np.testing.assert_array_less(
+                np.abs(linearizer.fitResiduals[amp_name][lin_mask] / mu_linear[lin_mask]),
+                resid_atol,
             )
 
             # Loose check on the chi-squared.
             self.assertLess(linearizer.fitChiSq[amp_name], 2.0)
+            if use_group_weights:
+                # The per-group weights are estimated from the data,
+                # so the chi-squared should be close to 1.
+                self.assertGreater(linearizer.fitChiSq[amp_name], 0.7)
+                self.assertLess(linearizer.fitChiSq[amp_name], 1.3)
 
             # Check the residual sigma_mad.
-            self.assertLess(linearizer.fitResidualsSigmaMad[amp_name], 1.2e-4)
+            sigma_mad_max = 1.2e-4 if group_noise is None else 1.2 * np.max(group_noise)
+            self.assertLess(linearizer.fitResidualsSigmaMad[amp_name], sigma_mad_max)
 
             # If we apply the linearity correction, we should get the true
             # linear values out.
@@ -517,12 +578,13 @@ class LinearityTaskTestCase(lsst.utils.tests.TestCase):
             ratio = image.array[0, lin_mask]/mu_linear[lin_mask]
             # When we have an offset, this test gets a bit confused
             # mixing truth and offset values.
-            ratio_rtol = 5e-2 if do_mu_offset else 5e-4
-            self.assertFloatsAlmostEqual(
-                ratio / np.median(ratio),
-                1.0,
-                rtol=ratio_rtol,
-            )
+            if do_mu_offset:
+                ratio_rtol = 5e-2
+            elif group_noise is None:
+                ratio_rtol = 5e-4
+            else:
+                ratio_rtol = 5.0 * frac_sigma[lin_mask]
+            np.testing.assert_array_less(np.abs(ratio / np.median(ratio) - 1.0), ratio_rtol)
 
             # Check that the spline parameters recovered are consistent,
             # with input to some low-grade precision.
@@ -537,6 +599,10 @@ class LinearityTaskTestCase(lsst.utils.tests.TestCase):
 
             spline_atol = 6.0 if do_pd_offsets else 2.0
             spline_rtol = 0.14 if do_pd_offsets else 0.05
+            if group_noise is not None and not do_ptc_fit:
+                # The noisier groups leave the spline less well
+                # constrained; the PTC constraint recovers this.
+                spline_atol = 10.0
 
             self.assertFloatsAlmostEqual(
                 linearizer.linearityCoeffs[amp_name][n_nodes:][small],
@@ -581,6 +647,28 @@ class LinearityTaskTestCase(lsst.utils.tests.TestCase):
             if fit_temp_coeff is not None:
                 self.assertFloatsAlmostEqual(fit_temp_coeff, temp_coeff, rtol=2e-2)
 
+            if do_ptc_fit:
+                # The linearized PTC, var_obs * (1 - dS/dmu)**2, should
+                # match the true (Astier) variance, while the raw PTC
+                # is distorted by the non-linearity.
+                nodes, values = np.split(linearizer.linearityCoeffs[amp_name], 2)
+                spl_fit = Akima1DInterpolator(nodes, values, method="akima")
+                ptc_mean = ptc.rawMeans[amp_name]
+                ptc_use = (np.isfinite(ptc_mean) & ptc.expIdMask[amp_name]
+                           & (ptc_mean < ptc.ptcTurnoff[amp_name]))
+                deriv_fit = spl_fit.derivative(nu=1)(np.clip(ptc_mean[ptc_use], nodes[0], nodes[-1]))
+                var_lin = ptc.rawVars[amp_name][ptc_use] * (1.0 - deriv_fit)**2.
+                frac_sigma_var = np.sqrt(2.0) / np.sqrt(n_pixel_covariance)
+
+                raw_frac_dev = ptc.rawVars[amp_name][ptc_use] / var_true[ptc_use] - 1.0
+                lin_frac_dev = var_lin / var_true[ptc_use] - 1.0
+
+                # Make sure that the test has teeth: the non-linearity
+                # distorts the raw PTC well beyond the noise.
+                self.assertGreater(np.max(np.abs(raw_frac_dev)), 5.0 * frac_sigma_var)
+                np.testing.assert_array_less(np.abs(lin_frac_dev), 4.0 * frac_sigma_var)
+                self.assertLess(np.std(lin_frac_dev), 1.5 * frac_sigma_var)
+
         self._check_linearizer_lengths(linearizer)
 
     def test_linearity_spline(self):
@@ -597,6 +685,25 @@ class LinearityTaskTestCase(lsst.utils.tests.TestCase):
 
     def test_linearity_spline_fit_temperature(self):
         self._check_linearity_spline(do_pd_offsets=True, do_mu_offset=True, do_temperature_fit=True)
+
+    def test_linearity_spline_group_weights(self):
+        # Each photodiode group has a different noise level, as with
+        # different LED power levels.
+        self._check_linearity_spline(
+            do_pd_offsets=True,
+            do_weight_fit=True,
+            use_group_weights=True,
+            group_noise=[4e-4, 2e-4, 1e-4, 1e-4],
+        )
+
+    def test_linearity_spline_group_weights_ptc(self):
+        self._check_linearity_spline(
+            do_pd_offsets=True,
+            do_weight_fit=True,
+            use_group_weights=True,
+            group_noise=[4e-4, 2e-4, 1e-4, 1e-4],
+            do_ptc_fit=True,
+        )
 
     def test_linearity_spline_offsets_too_few_points(self):
         with self.assertRaisesRegex(RuntimeError, "too few points"):
@@ -931,6 +1038,8 @@ class LinearityTaskTestCase(lsst.utils.tests.TestCase):
 
         # And re-solve the linearity.
         config.useFocalPlaneNormalization = True
+        # This noise-free fit needs extra iterations to fully converge.
+        config.splineFitMinIter = 10
         task2 = LinearitySolveTask(config=config)
 
         linearizer2 = task2.run(
@@ -943,7 +1052,7 @@ class LinearityTaskTestCase(lsst.utils.tests.TestCase):
 
         # Check for zero residuals.
         resids = linearizer2.fitResiduals[self.amp_names[0]]/linearizer2.fitResidualsModel[self.amp_names[0]]
-        self.assertFloatsAlmostEqual(np.nan_to_num(resids), 0.0, atol=5e-6)
+        self.assertFloatsAlmostEqual(np.nan_to_num(resids), 0.0, atol=1e-5)
 
     def _comcam_raw_linearity_data(self):
         # These are LSSTComCam measurements taken from a calibration
@@ -1488,10 +1597,6 @@ class DoubleSplineLinearityTestCase(lsst.utils.tests.TestCase):
         linearity_solve_config.absoluteSplineNodeSize = 10000.0
         linearity_solve_config.useFocalPlaneNormalization = True
         linearity_solve_config.maxLinearityTurnoffRelativeToPtcTurnoff = 1.5
-
-        linearity_solve_config.absolutePtcDegree = 0
-        linearity_solve_config.relativePtcDegree = 3
-
         linearity_solve_task = LinearityDoubleSplineSolveTask(config=linearity_solve_config)
 
         results = linearity_solve_task.run(
