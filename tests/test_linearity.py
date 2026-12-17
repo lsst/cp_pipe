@@ -26,11 +26,14 @@
 
 from astropy.table import Table
 import logging
+import os
 import unittest
 import numpy as np
 import copy
 from scipy.interpolate import Akima1DInterpolator
+from scipy.optimize import least_squares
 from scipy.special import expit
+from scipy.stats import median_abs_deviation
 
 import lsst.utils
 import lsst.utils.tests
@@ -46,6 +49,14 @@ from lsst.cp.pipe.utils import funcPolynomial, funcAstier
 from lsst.daf.base import DateTime
 from lsst.ip.isr.isrMock import FlatMock, IsrMock
 from lsst.pipe.base import InMemoryDatasetHandle
+
+try:
+    from lsst.obs.lsst import LsstCam
+    has_obs_lsst = True
+except ImportError:
+    has_obs_lsst = False
+
+TESTDIR = os.path.abspath(os.path.dirname(__file__))
 
 
 class FakeCamera(list):
@@ -1707,6 +1718,339 @@ class DoubleSplineLinearityTestCase(lsst.utils.tests.TestCase):
         self.assertGreater(nodes[2] - nodes[1], 750.0)
         self.assertGreater(nodes[10] - nodes[9], 5000.0)
         self.assertGreater(nodes[-1] - nodes[-2], 5000.0)
+
+
+@unittest.skipIf(not has_obs_lsst, reason="Cannot test LSSTCam linearity data without obs_lsst")
+class LinearityRealDataTestCase(lsst.utils.tests.TestCase):
+    """Test the linearizers on real LSSTCam linearizer PTCs.
+
+    The input files are the PTCs used for the linearizer constraints
+    for one ITL detector (8, R01_S22) and one E2V detector
+    (94, R22_S11). The data have three illumination groups (LED
+    power levels) with exposure time as the flux proxy.
+
+    There is no truth here, so we check that the residuals in each
+    group are consistent with noise, and in particular that there are
+    no residual "ramps" (trends of the residuals with signal within a
+    group). With the older a**2 + b**2/mu weights and no PTC
+    constraint, the high-power group of every amplifier of detector
+    94 has a ramp of up to ~6 sigma (~0.5% end to end).
+    """
+    def setUp(self):
+        self.camera = LsstCam().getCamera()
+
+    def _read_ptc(self, detector):
+        return PhotonTransferCurveDataset.readFits(
+            os.path.join(TESTDIR, "data", f"linptc_test_detector{detector}.fits"),
+        )
+
+    def _make_binned_handles(self, ptc):
+        """Make binned image handles from the PTC means.
+
+        Each "binned image" has a single bin per amplifier, with the
+        mean of each exposure in the pair. The relative linearizer
+        uses only per-amplifier medians of these, so this is
+        equivalent to binned images of a perfectly flat illumination.
+
+        Parameters
+        ----------
+        ptc : `lsst.ip.isr.PhotonTransferCurveDataset`
+            Input PTC.
+
+        Returns
+        -------
+        handles : `list` [`lsst.pipe.base.InMemoryDatasetHandle`]
+            Handles to binned tables, one per pair.
+        """
+        n_amp = len(ptc.ampNames)
+        exp_id_pairs = ptc.inputExpIdPairs[ptc.ampNames[0]]
+        handles = []
+        for i, exp_id_pair in enumerate(exp_id_pairs):
+            binned = Table(
+                {
+                    "amp_index": np.arange(n_amp, dtype=np.int32),
+                    "value1": np.zeros(n_amp),
+                    "value2": np.zeros(n_amp),
+                }
+            )
+            for k, amp_name in enumerate(ptc.ampNames):
+                mean = ptc.rawMeans[amp_name][i]
+                delta = ptc.rawDeltas[amp_name][i]
+                binned["value1"][k] = mean - delta / 2.
+                binned["value2"][k] = mean + delta / 2.
+            handles.append(InMemoryDatasetHandle(binned, dataId={"exposure": int(exp_id_pair[0])}))
+
+        return handles
+
+    def _compute_group_stats(self, linearizer, amp_name):
+        """Compute residual statistics for each group.
+
+        Parameters
+        ----------
+        linearizer : `lsst.ip.isr.Linearizer`
+            Linearizer with fit residuals.
+        amp_name : `str`
+            Amplifier name.
+
+        Returns
+        -------
+        stats : `list` [`dict`]
+            Statistics for each group, with keys ``n`` (number of
+            points), ``sigma`` (robust fractional scatter), ``median``
+            and ``median_err`` (median fractional residual and its
+            error), and ``ramp`` and ``ramp_sig`` (total change of a
+            linear fit of the fractional residuals across the signal
+            range of the group, and its significance).
+        """
+        resid = linearizer.fitResiduals[amp_name] / linearizer.fitResidualsModel[amp_name]
+        signal = linearizer.inputOrdinate[amp_name]
+        groups = linearizer.inputGroupingIndex[amp_name]
+        mask = linearizer.inputMask[amp_name] & np.isfinite(resid)
+
+        stats = []
+        for group in np.unique(groups[mask]):
+            use = mask & (groups == group)
+            x = signal[use]
+            y = resid[use]
+            sigma = median_abs_deviation(y, scale="normal")
+
+            # Scale the signal to [0, 1] so the slope is the total change
+            # across the group.
+            x_scaled = (x - x.min()) / (x.max() - x.min())
+            pars, cov = np.polyfit(x_scaled, y, 1, cov="unscaled")
+
+            stats.append(
+                {
+                    "n": use.sum(),
+                    "sigma": sigma,
+                    "median": np.median(y),
+                    "median_err": 1.2533 * sigma / np.sqrt(use.sum()),
+                    "ramp": pars[0],
+                    "ramp_sig": pars[0] / (sigma * np.sqrt(cov[0, 0])),
+                }
+            )
+
+        return stats
+
+    def _check_absolute_residuals(self, linearizer, amp_names):
+        """Check that absolute linearizer residuals are consistent with
+        noise, with no ramps within each group.
+
+        Parameters
+        ----------
+        linearizer : `lsst.ip.isr.Linearizer`
+            Linearizer with fit residuals.
+        amp_names : `list` [`str`]
+            Amplifiers with an absolute linearizer fit.
+        """
+        n_ramp_3sigma = None
+        for amp_name in amp_names:
+            # The per-group noise is estimated from the data, so the
+            # chi-squared should be close to 1.
+            self.assertGreater(linearizer.fitChiSq[amp_name], 0.7, msg=amp_name)
+            self.assertLess(linearizer.fitChiSq[amp_name], 1.5, msg=amp_name)
+
+            stats = self._compute_group_stats(linearizer, amp_name)
+            # There are 3 LED power levels.
+            self.assertEqual(len(stats), 3, msg=amp_name)
+            if n_ramp_3sigma is None:
+                n_ramp_3sigma = np.zeros(len(stats), dtype=int)
+
+            for group, group_stats in enumerate(stats):
+                msg = f"{amp_name} group {group}"
+                self.assertGreater(group_stats["n"], 50, msg=msg)
+                self.assertLess(np.abs(group_stats["median"]), 4.0 * group_stats["median_err"], msg=msg)
+                self.assertLess(np.abs(group_stats["ramp_sig"]), 5.0, msg=msg)
+                if np.abs(group_stats["ramp_sig"]) > 3.0:
+                    n_ramp_3sigma[group] += 1
+
+        # A >3 sigma ramp should be rare, and not shared by amplifiers.
+        np.testing.assert_array_less(n_ramp_3sigma, 3)
+
+    def _compute_ptc_model_stats(self, mean, var, sigma_var, n_bin=10):
+        """Fit the Astier exponential model to a PTC and compute residual
+        statistics.
+
+        Parameters
+        ----------
+        mean : `np.ndarray`
+            PTC means.
+        var : `np.ndarray`
+            PTC variances.
+        sigma_var : `np.ndarray`
+            Uncertainties on the PTC variances.
+        n_bin : `int`, optional
+            Number of bins (in mean) for the binned statistic.
+
+        Returns
+        -------
+        chisq : `float`
+            Chi-squared per degree of freedom of the fit.
+        binned_chisq : `float`
+            Chi-squared per bin of the binned median residuals against
+            zero, using the scatter within each bin. This is sensitive
+            to structure (a "wave") in the PTC relative to the model,
+            and is insensitive to the overall noise level.
+        """
+        def residuals(pars):
+            return (funcAstier(pars, mean) - var) / sigma_var
+
+        fit = least_squares(residuals, [-2e-6, 1.5, 25.0])
+        resid = residuals(fit.x)
+        chisq = np.sum(resid**2.) / (len(resid) - 3)
+
+        edges = np.percentile(mean, np.linspace(0.0, 100.0, n_bin + 1))
+        binned_chisq = 0.0
+        for j in range(n_bin):
+            in_bin = resid[(mean >= edges[j]) & (mean <= edges[j + 1])]
+            err = 1.2533 * median_abs_deviation(in_bin, scale="normal") / np.sqrt(len(in_bin))
+            binned_chisq += (np.median(in_bin) / err)**2.
+
+        return chisq, binned_chisq / n_bin
+
+    def _check_linearized_ptc(self, linearizer, ptc, amp_names):
+        """Check that the linearized PTC follows the Astier exponential
+        model.
+
+        The linearized PTC is var * (1 - dS/dmu)**2 as a function of
+        the linearized mean, mu - S(mu), where S is the absolute
+        linearizer spline. The real PTC noise is larger than the
+        nominal variance errors, so we check the structure relative to
+        the model rather than the absolute chi-squared.
+
+        Parameters
+        ----------
+        linearizer : `lsst.ip.isr.Linearizer`
+            Linearizer to check.
+        ptc : `lsst.ip.isr.PhotonTransferCurveDataset`
+            Input PTC.
+        amp_names : `list` [`str`]
+            Amplifiers with an absolute linearizer fit.
+        """
+        raw_binned_chisqs = []
+        for amp_name in amp_names:
+            coeffs = linearizer.linearityCoeffs[amp_name]
+            if linearizer.linearityType[amp_name] == "Spline":
+                nodes, values = np.split(coeffs, 2)
+            else:
+                # Use the absolute part of the double spline.
+                n_nodes1 = int(coeffs[0])
+                n_nodes2 = int(coeffs[1])
+                nodes, values = np.split(coeffs[2 + 2 * n_nodes1: 2 + 2 * n_nodes1 + 2 * n_nodes2], 2)
+            spl = Akima1DInterpolator(nodes, values, method="akima")
+
+            # These are the PTC points used in the linearizer fit.
+            use = (ptc.expIdMask[amp_name] & np.isfinite(ptc.rawMeans[amp_name])
+                   & (ptc.rawMeans[amp_name] < ptc.ptcTurnoff[amp_name]))
+            mean = ptc.rawMeans[amp_name][use]
+            var = ptc.rawVars[amp_name][use]
+            sigma_var = np.sqrt(2.0) * var / np.sqrt(ptc.nPixelCovariances[amp_name])
+
+            mean_clipped = np.clip(mean, nodes[0], nodes[-1])
+            mean_lin = mean - spl(mean_clipped)
+            var_lin = var * (1.0 - spl.derivative(nu=1)(mean_clipped))**2.
+
+            raw_chisq, raw_binned_chisq = self._compute_ptc_model_stats(mean, var, sigma_var)
+            lin_chisq, lin_binned_chisq = self._compute_ptc_model_stats(mean_lin, var_lin, sigma_var)
+            raw_binned_chisqs.append(raw_binned_chisq)
+
+            # The linearized PTC is better described by the model, with
+            # no significant structure left.
+            self.assertLess(lin_chisq, raw_chisq, msg=amp_name)
+            # (The raw PTCs typically have binned_chisq of 15-50.)
+            self.assertLess(lin_binned_chisq, 6.0, msg=amp_name)
+
+        # Make sure that the test has teeth: the raw PTCs have structure
+        # relative to the model.
+        self.assertGreater(np.median(raw_binned_chisqs), 5.0)
+
+    def _check_linearity_single_real(self, detector):
+        ptc = self._read_ptc(detector)
+
+        config = LinearitySolveTask.ConfigClass()
+        config.useFocalPlaneNormalization = False
+        config.usePhotodiode = False
+        config.linearityType = "Spline"
+        config.trimmedState = False
+        config.doAutoGrouping = True
+        config.splineFitTemperatureColumn = "TEMPAVG"
+        config.doSplineFitWeights = True
+        config.doSplineFitTemperature = False
+        config.doSplineFitTemporal = True
+        config.doSplineFitOffset = True
+        config.splineFitMaxIter = 40
+        config.splineKnots = 15
+        config.doSplineFitPtc = True
+        config.useSplineGroupWeights = True
+
+        task = LinearitySolveTask(config=config)
+        linearizer = task.run(ptc, [None], self.camera, {"detector": detector}).outputLinearizer
+
+        for amp_name in ptc.ampNames:
+            self.assertEqual(linearizer.linearityType[amp_name], "Spline")
+
+        self._check_absolute_residuals(linearizer, ptc.ampNames)
+        self._check_linearized_ptc(linearizer, ptc, ptc.ampNames)
+
+    def _check_linearity_double_real(self, detector):
+        ptc = self._read_ptc(detector)
+
+        config = LinearityDoubleSplineSolveTask.ConfigClass()
+        config.useFocalPlaneNormalization = False
+        config.usePhotodiode = False
+        config.doAutoGrouping = True
+        config.relativeSplineFitMaxIter = 40
+        config.absoluteSplineFitTemperatureColumn = "TEMPAVG"
+        config.doAbsoluteSplineFitWeights = True
+        config.doAbsoluteSplineFitTemperature = False
+        config.doAbsoluteSplineFitTemporal = True
+        config.doAbsoluteSplineFitOffset = True
+        config.absoluteSplineFitMaxIter = 40
+        config.absoluteNSigmaClipLinear = 5
+        config.relativeNSigmaClipLinear = 20
+        config.doAbsoluteSplineFitPtc = True
+        config.useAbsoluteSplineGroupWeights = True
+        config.absoluteSplineNodeSize = 10000.0
+        config.doRelativeSplineFitWeights = True
+        config.relativeSplineCurvatureSmoothingFactor = 0.5
+
+        task = LinearityDoubleSplineSolveTask(config=config)
+        linearizer = task.run(
+            inputPtc=ptc,
+            camera=self.camera,
+            inputBinnedImagesHandles=self._make_binned_handles(ptc),
+            inputNormalization=None,
+        ).outputLinearizer
+
+        ref_amp_name = linearizer.absoluteReferenceAmplifier
+        self.assertIn(ref_amp_name, ptc.ampNames)
+
+        # The absolute linearizer is fit to the reference amplifier.
+        self._check_absolute_residuals(linearizer, [ref_amp_name])
+        self._check_linearized_ptc(linearizer, ptc, [ref_amp_name])
+
+        # The relative linearizers compare amplifiers in the same
+        # exposures, so the residuals are much smaller.
+        for amp_name in ptc.ampNames:
+            if amp_name == ref_amp_name:
+                continue
+            self.assertLess(linearizer.fitResidualsSigmaMad[amp_name], 1e-4, msg=amp_name)
+            for group, group_stats in enumerate(self._compute_group_stats(linearizer, amp_name)):
+                msg = f"{amp_name} group {group}"
+                self.assertLess(np.abs(group_stats["median"]), 1e-4, msg=msg)
+                self.assertLess(np.abs(group_stats["ramp"]), 5e-4, msg=msg)
+
+    def test_linearity_single_real_itl(self):
+        self._check_linearity_single_real(8)
+
+    def test_linearity_single_real_e2v(self):
+        self._check_linearity_single_real(94)
+
+    def test_linearity_double_real_itl(self):
+        self._check_linearity_double_real(8)
+
+    def test_linearity_double_real_e2v(self):
+        self._check_linearity_double_real(94)
 
 
 class TestMemory(lsst.utils.tests.MemoryTestCase):
