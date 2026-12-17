@@ -305,19 +305,19 @@ class LinearityTaskTestCase(lsst.utils.tests.TestCase):
                     msg=f"amp {ampName} linearFit length mismatch",
                 )
 
-    def notest_linearity_polynomial(self):
+    def test_linearity_polynomial(self):
         """Test linearity with polynomial fit."""
         self._check_linearity("Polynomial")
 
-    def notest_linearity_squared(self):
+    def test_linearity_squared(self):
         """Test linearity with a single order squared solution."""
         self._check_linearity("Squared")
 
-    def notest_linearity_table(self):
+    def test_linearity_table(self):
         """Test linearity with a lookup table solution."""
         self._check_linearity("LookupTable")
 
-    def notest_linearity_polynomial_aducuts(self):
+    def test_linearity_polynomial_aducuts(self):
         """Test linearity with polynomial and ADU cuts."""
         self._check_linearity("Polynomial", min_adu=10000.0, max_adu=90000.0)
 
@@ -586,23 +586,23 @@ class LinearityTaskTestCase(lsst.utils.tests.TestCase):
     def test_linearity_spline(self):
         self._check_linearity_spline(do_pd_offsets=False, do_mu_offset=False)
 
-    def notest_linearity_spline_offsets(self):
+    def test_linearity_spline_offsets(self):
         self._check_linearity_spline(do_pd_offsets=True, do_mu_offset=False)
 
-    def notest_linearity_spline_mu_offset(self):
+    def test_linearity_spline_mu_offset(self):
         self._check_linearity_spline(do_pd_offsets=True, do_mu_offset=True)
 
-    def notest_linearity_spline_fit_weights(self):
+    def test_linearity_spline_fit_weights(self):
         self._check_linearity_spline(do_pd_offsets=True, do_mu_offset=True, do_weight_fit=True)
 
-    def notest_linearity_spline_fit_temperature(self):
+    def test_linearity_spline_fit_temperature(self):
         self._check_linearity_spline(do_pd_offsets=True, do_mu_offset=True, do_temperature_fit=True)
 
-    def notest_linearity_spline_offsets_too_few_points(self):
+    def test_linearity_spline_offsets_too_few_points(self):
         with self.assertRaisesRegex(RuntimeError, "too few points"):
             self._check_linearity_spline(do_pd_offsets=True, n_points=100)
 
-    def notest_linearity_turnoff(self):
+    def test_linearity_turnoff(self):
         # Use some real LSSTComCam linearity data to measure the turnoff.
         abscissa, ordinate, ptc_mask = self._comcam_raw_linearity_data()
 
@@ -684,7 +684,7 @@ class LinearityTaskTestCase(lsst.utils.tests.TestCase):
         self.assertIn("No linearity turnoff", cm.output[0])
         self.assertEqual(turnoff_index2, len(ptc_mask[cutoff]) - 1)
 
-    def notest_linearity_turnoff_lsstcam(self):
+    def test_linearity_turnoff_lsstcam(self):
         # Use some real LSSTCam linearity data to measure the turnoff.
         exp_times, photo_charges, raw_means, ptc_mask = self._lsstcam_raw_linearity_data()
 
@@ -777,7 +777,7 @@ class LinearityTaskTestCase(lsst.utils.tests.TestCase):
         grouping_values_truth_mod[0] = -1
         _compare_grouping_values(grouping_values, grouping_values_truth_mod)
 
-    def notest_linearity_fit_lsstcam(self):
+    def test_linearity_fit_lsstcam(self):
         """
         Check that fitting the linearity works reasonably well for
         both the photodiode and exposure time.
@@ -861,7 +861,7 @@ class LinearityTaskTestCase(lsst.utils.tests.TestCase):
         self.assertTrue(np.allclose(nodes_et, nodes_pd))
         self.assertTrue(np.allclose(values_et[1:] / nodes_et[1:], values_pd[1:] / nodes_pd[1:], atol=5e-4))
 
-    def notest_linearity_renormalization_lsstcam(self):
+    def test_linearity_renormalization_lsstcam(self):
         # In this test we take the sample data, and set a bunch
         # of amps with the same values. After renormalization and
         # refitting there should be no residuals. (This is not a
@@ -1304,7 +1304,7 @@ class DoubleSplineLinearityTestCase(lsst.utils.tests.TestCase):
         s = expit((xvals - midpoint) / transition)
         return amplitude * (0.5 - s) - (amplitude * xvals / transition) * s * (1.0 - s)
 
-    def notest_linearity_doublespline(self):
+    def test_linearity_doublespline(self):
         n_pair = 100
         # n_pair = 500
         pair_sigma = 0.005  # Fractional variation.
@@ -1478,26 +1478,6 @@ class DoubleSplineLinearityTestCase(lsst.utils.tests.TestCase):
         results = ptc_solve_task.run(input_covariances, camera=self.camera, detId=self.detector_id)
         linearizer_ptc = results.outputPtcDataset
 
-        # print("yikes")
-        # import matplotlib.pyplot as plt
-        # import IPython
-        # IPython.embed()
-
-        # Debug
-        # amp_name = linearizer_ptc.ampNames[0]
-        # ptc_mean = linearizer_ptc.rawMeans[amp_name][linearizer_ptc.expIdMask[amp_name]]
-        # ptc_var = linearizer_ptc.rawVars[amp_name][linearizer_ptc.expIdMask[amp_name]]
-        # nonlin = self._compute_logistic_nonlinearity(ptc_mean, rel_midpoints[0], rel_amplitudes[0])
-
-        # plt.plot(ptc_mean, nonlin, "r.")
-        # plt.show()
-
-        # nonlin_der = self._compute_logistic_nonlinearity_deriv(ptc_mean, rel_midpoints[0], rel_amplitudes[0])
-
-        # plt.plot(ptc_mean, ptc_var, "r.")
-        # plt.plot(ptc_mean, ptc_var / (1 + nonlin_der)**2., "b+")
-        # plt.show()
-
         # Now we run the linearize solving code.
 
         linearity_solve_config = LinearityDoubleSplineSolveTask.ConfigClass()
@@ -1525,14 +1505,6 @@ class DoubleSplineLinearityTestCase(lsst.utils.tests.TestCase):
 
         # Check that we chose the correct reference amplifier.
         self.assertEqual(linearizer.absoluteReferenceAmplifier, ref_amp_name)
-
-        print("in test")
-        amp_name = linearizer.ampNames[0]
-
-        import matplotlib.pyplot as plt
-
-        plt.plot(linearizer.inputOrdinate[amp_name], linearizer.fitResiduals[amp_name], "r.")
-        plt.show()
 
         # Check the relative residuals.
         for amp_name in linearizer.ampNames:
@@ -1589,7 +1561,7 @@ class DoubleSplineLinearityTestCase(lsst.utils.tests.TestCase):
             spline_coeff2 = coeffs[2 + 2 * n_nodes1: 2 + 2 * n_nodes1 + 2 * n_nodes2]
             self.assertFloatsAlmostEqual(spline_coeff2, abs_coeff)
 
-    def notest_noderator(self):
+    def test_noderator(self):
         # Test "regular" usage.
         low = 5000.0
         mid = 70000.0
