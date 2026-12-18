@@ -47,14 +47,18 @@ tasks:
       usePhotodiode: false
       doAutoGrouping: true
       relativeSplineFitMaxIter: 40
+      doRelativeSplineFitWeights: true
+      relativeSplineCurvatureSmoothingFactor: 0.5
       absoluteSplineFitTemperatureColumn: TEMPAVG
-      doAbsoluteSplineFitWeights: false
+      doAbsoluteSplineFitWeights: true
       doAbsoluteSplineFitTemperature: false
       doAbsoluteSplineFitTemporal: true
       doAbsoluteSplineFitOffset: true
       absoluteSplineFitMaxIter: 40
-      absoluteNSigmaClipLinear: 20
-      relativeNSigmaClipLinear: 20
+      doAbsoluteSplineFitPtc: true
+      useAbsoluteSplineGroupWeights: true
+      absoluteNSigmaClipLinear: 5
+      relativeNSigmaClipLinear: 5
   cpLinearizerNormalize1:
     class: lsst.cp.pipe.LinearityNormalizeTask
     config:
@@ -90,14 +94,18 @@ tasks:
       usePhotodiode: false
       doAutoGrouping: true
       relativeSplineFitMaxIter: 40
+      doRelativeSplineFitWeights: true
+      relativeSplineCurvatureSmoothingFactor: 0.5
       absoluteSplineFitTemperatureColumn: TEMPAVG
-      doAbsoluteSplineFitWeights: false
+      doAbsoluteSplineFitWeights: true
       doAbsoluteSplineFitTemperature: false
       doAbsoluteSplineFitTemporal: true
       doAbsoluteSplineFitOffset: true
       absoluteSplineFitMaxIter: 40
-      absoluteNSigmaClipLinear: 20
-      relativeNSigmaClipLinear: 20
+      doAbsoluteSplineFitPtc: true
+      useAbsoluteSplineGroupWeights: true
+      absoluteNSigmaClipLinear: 5
+      relativeNSigmaClipLinear: 5
   cpLinearizerNormalize2:
     class: lsst.cp.pipe.LinearityNormalizeTask
     config:
@@ -133,9 +141,15 @@ tasks:
       usePhotodiode: false
       doAutoGrouping: true
       relativeSplineFitMaxIter: 40
+      doRelativeSplineFitWeights: true
+      relativeSplineCurvatureSmoothingFactor: 0.5
       absoluteSplineFitTemperatureColumn: TEMPAVG
-      doAbsoluteSplineFitWeights: false
+      doAbsoluteSplineFitWeights: true
       doAbsoluteSplineFitTemperature: false
       doAbsoluteSplineFitTemporal: true
       doAbsoluteSplineFitOffset: true
       absoluteSplineFitMaxIter: 40
+      doAbsoluteSplineFitPtc: true
+      useAbsoluteSplineGroupWeights: true
+      absoluteNSigmaClipLinear: 5
+      relativeNSigmaClipLinear: 5
