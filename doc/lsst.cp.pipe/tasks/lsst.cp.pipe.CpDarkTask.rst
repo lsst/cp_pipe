@@ -4,7 +4,7 @@
 CpDarkTask
 ##########
 
-``CpDarkTask`` preprocesses exposures after :lsst-task:`~lsst.ip.isr.IsrTask` and before the final dark combination.
+``CpDarkTask`` preprocesses exposures after `~lsst.ip.isr.IsrTask` and before the final dark combination.
 
 .. _lsst.cp.pipe.CpDarkTask-processing-summary:
 
