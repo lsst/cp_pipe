@@ -44,5 +44,5 @@ contracts:
   - cpCrosstalkExtract.connections.inputExp == cpCrosstalkIsr.connections.outputExposure
   - cpCrosstalkSolve.connections.inputRatios == cpCrosstalkExtract.connections.outputRatios
   - cpCrosstalkSolve.connections.outputCrosstalk == cpCrosstalkFilter.connections.inputCrosstalk
-  - cpCrosstalkIsr.config.doApplyGains == cpCrosstalkSolve.config.unitsAreElectrons
-  - cpCrosstalkSolve.config.unitsAreElectrons == cpCrosstalkFilter.config.unitsAreElectrons
+  - cpCrosstalkIsr.doApplyGains == cpCrosstalkSolve.unitsAreElectrons
+  - cpCrosstalkSolve.unitsAreElectrons == cpCrosstalkFilter.unitsAreElectrons

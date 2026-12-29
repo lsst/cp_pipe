@@ -178,7 +178,6 @@ class CalibrationPipelinesTestCase(lsst.utils.tests.TestCase):
                 "cpDefectsIndividual.yaml",
                 "cpIlluminationCorrection.yaml",
                 # Unsupported pipelines.
-                "cpCrosstalk.yaml",
                 "cpFringe.yaml",
                 "cpQuadNotch.yaml",
         ]):
