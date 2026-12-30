@@ -552,14 +552,13 @@ class CalibCombineTask(pipeBase.PipelineTask):
             mi = exposure.getMaskedImage()
             if isinstance(scale, list):
                 # Create a realization of the per-amp scales as an
-                # image we can take a subset of.  This may be slightly
-                # slower than only populating the region we care
-                # about, but this avoids needing to do arbitrary
-                # numbers of offsets, etc.
-                scaleExp = afwImage.MaskedImageF(exposure.getDetector().getBBox())
+                # image of this region.
+                scaleImage = afwImage.MaskedImageF(bbox)
                 for amp, ampScale in zip(exposure.getDetector(), scale):
-                    scaleExp.image[amp.getBBox()] = ampScale
-                scale = scaleExp[bbox]
+                    overlap = amp.getBBox().clippedTo(bbox)
+                    if not overlap.isEmpty():
+                        scaleImage.image[overlap] = ampScale
+                scale = scaleImage
             mi /= scale
 
     @staticmethod
