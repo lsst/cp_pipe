@@ -35,6 +35,14 @@ from lsst.ip.isr import isrMock
 from lsst.pipe.base import InMemoryDatasetHandle
 
 
+class RecordingHandle(InMemoryDatasetHandle):
+    """A dataset handle that records the components that are read."""
+
+    def get(self, *, component=None, **kwargs):
+        self.__dict__.setdefault("components", []).append(component)
+        return super().get(component=component, **kwargs)
+
+
 class CalibCombineTestCase(lsst.utils.tests.TestCase):
     """Test the combination of calibration exposures."""
 
@@ -132,6 +140,22 @@ class CalibCombineTestCase(lsst.utils.tests.TestCase):
 
         np.testing.assert_allclose(combined.image.array, expected, rtol=1e-5)
         self.assertEqual(combined.getDetector().getId(), detectorId)
+
+    def test_combineReadsOnlyPixels(self):
+        """Test that regions are read without the other components of the
+        exposures, which can take longer to read than the pixels.
+        """
+        config = CalibCombineTask.ConfigClass()
+        config.calibrationType = "bias"
+        config.exposureScaling = "Unity"
+        config.subregionSize = [self.bbox.getWidth(), 30]
+        task = CalibCombineTask(config=config)
+        handles = [RecordingHandle(self.makeExposure(10.0)) for _ in range(3)]
+        task.run(handles)
+        for handle in handles:
+            # None stands for the complete exposure.
+            self.assertNotIn(None, handle.components)
+            self.assertLessEqual(handle.components.count("detector"), 1)
 
 
 class MemoryTester(lsst.utils.tests.MemoryTestCase):
