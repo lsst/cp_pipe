@@ -1298,15 +1298,25 @@ class PhotonTransferCurveExtractTaskBase(pipeBase.PipelineTask):
 
         mu = 0.5*(mu1 + mu2)
 
+        if mu1 == 0.0 or mu2 == 0.0:
+            # There is no signal, e.g. in an amplifier that does not work.
+            return np.nan
+
+        # Scale both images to the mean level, because the square of a
+        # difference between the levels would count as noise.
+        scaled1 = im1Area.clone()
+        scaled1 *= mu/mu1
+        scaled2 = im2Area.clone()
+        scaled2 *= mu/mu2
+
         # ratioIm = (I1 - I2)^2 / (I1 + I2)
-        temp = im2Area.clone()
-        ratioIm = im1Area.clone()
-        ratioIm -= temp
+        ratioIm = scaled1.clone()
+        ratioIm -= scaled2
         ratioIm *= ratioIm
 
         # Sum of pairs
-        sumIm = im1Area.clone()
-        sumIm += temp
+        sumIm = scaled1
+        sumIm += scaled2
 
         ratioIm /= sumIm
 
