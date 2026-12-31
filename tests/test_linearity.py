@@ -34,7 +34,7 @@ from scipy.interpolate import Akima1DInterpolator
 import lsst.utils
 import lsst.utils.tests
 
-from lsst.ip.isr import PhotonTransferCurveDataset, IsrMockLSST
+from lsst.ip.isr import Linearizer, PhotonTransferCurveDataset, IsrMockLSST
 
 import lsst.afw.image
 import lsst.afw.math
@@ -943,6 +943,55 @@ class LinearityTaskTestCase(lsst.utils.tests.TestCase):
         # Check for zero residuals.
         resids = linearizer2.fitResiduals[self.amp_names[0]]/linearizer2.fitResidualsModel[self.amp_names[0]]
         self.assertFloatsAlmostEqual(np.nan_to_num(resids), 0.0, atol=5e-6)
+
+    def test_normalization_missing_detectors(self):
+        """Test that detectors without inputs, or without an absolute
+        reference amplifier, are left out of the normalization.
+        """
+        nPairs = 20
+        amp_name = self.amp_names[0]
+        signal = np.linspace(1000.0, 50000.0, 2*nPairs)
+        variation = 1 + 0.001*np.sin(np.arange(2*nPairs))
+
+        ptc = PhotonTransferCurveDataset()
+        ptc.ampNames = self.amp_names
+        linearizer = Linearizer()
+        linearizer.ampNames = self.amp_names
+        linearizer.absoluteReferenceAmplifier = amp_name
+        for name in ptc.ampNames:
+            ptc.inputExpIdPairs[name] = np.arange(2*nPairs).reshape((nPairs, 2)).tolist()
+            ptc.rawExpTimes[name] = signal[::2]/1000
+            linearizer.inputNormalization[name] = np.ones(2*nPairs)
+            linearizer.inputOrdinate[name] = signal*variation
+            linearizer.fitResiduals[name] = signal*(variation - 1)
+            linearizer.fitResidualsModel[name] = signal
+        blank = Linearizer()
+        blank.ampNames = self.amp_names
+
+        def run(linearizers):
+            config = LinearityNormalizeTask.ConfigClass()
+            config.normalizeDetectors = [0, 1, 2]
+            config.referenceDetector = 0
+            config.minValidFraction = 0.0
+            return LinearityNormalizeTask(config=config).run(
+                camera=self.camera,
+                inputPtcHandles=[InMemoryDatasetHandle(ptc, dataId={"detector": i}) for i in linearizers],
+                inputLinearizerHandles=[
+                    InMemoryDatasetHandle(value, dataId={"detector": i}) for i, value in linearizers.items()
+                ],
+            ).outputNormalization
+
+        expected = run({0: linearizer, 1: linearizer, 2: linearizer})
+        for name, linearizers in (
+            ("missing", {0: linearizer, 2: linearizer}),
+            ("blank", {0: linearizer, 1: blank, 2: linearizer}),
+        ):
+            with self.subTest(name=name):
+                result = run(linearizers)
+                self.assertEqual(len(result), 2*nPairs)
+                self.assertFloatsAlmostEqual(
+                    np.asarray(result["normalization"]), np.asarray(expected["normalization"]), rtol=1e-6,
+                )
 
     def _comcam_raw_linearity_data(self):
         # These are LSSTComCam measurements taken from a calibration
