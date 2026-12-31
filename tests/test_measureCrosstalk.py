@@ -134,6 +134,32 @@ class MeasureCrosstalkTaskCases(lsst.utils.tests.TestCase):
 
         self.assertTrue(np.all(goodFitMask))
 
+    def testSinglePixel(self):
+        """Test a source amplifier with only one bright pixel.
+        """
+        ampNames = ["A", "B", "C"]
+        rng = np.random.default_rng(1)
+        fluxes = {name: rng.uniform(3e4, 1.5e5, 1 if name == "B" else 500) for name in ampNames}
+        ratios = {
+            target: {
+                source: 3e-4 + rng.normal(0, 10, len(fluxes[source]))/fluxes[source] for source in ampNames
+            } for target in ampNames
+        }
+        for fluxOrder in (0, 1):
+            with self.subTest(fluxOrder=fluxOrder):
+                config = CrosstalkSolveConfig()
+                config.fluxOrder = fluxOrder
+                task = CrosstalkSolveTask(config=config)
+                calib = task.measureCrosstalkCoefficients(
+                    ratios, ampNames, {target: fluxes for target in ampNames}, 3, 2.0,
+                )
+                self.assertFalse(calib.coeffValid[1].any())
+                self.assertEqual(calib.coeffValid[0].tolist(), [False, True, True])
+                self.assertEqual(calib.coeffValid[2].tolist(), [True, True, False])
+                for target in (0, 2):
+                    self.assertTrue(np.isnan(calib.coeffErr[1][target]))
+                    self.assertTrue(np.isnan(calib.coeffErrSqr[1][target]))
+
     def testMeasureCrosstalkTaskUntrimmed(self):
         """Measure crosstalk from a sequence of untrimmed mocked images.
         """
