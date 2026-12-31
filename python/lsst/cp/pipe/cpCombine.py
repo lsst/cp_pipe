@@ -384,6 +384,7 @@ class CalibCombineTask(pipeBase.PipelineTask):
         # Create output exposure for combined data.
         combined = afwImage.MaskedImageF(width, height)
         combinedExp = afwImage.makeExposure(combined)
+        combinedExp.setDetector(inputDetector)
 
         # Apply scaling:
         expScales = []
@@ -450,9 +451,6 @@ class CalibCombineTask(pipeBase.PipelineTask):
         if self.config.doVignette:
             polygon = inputExpHandles[0].get(component="validPolygon")
             maskVignettedRegion(combined, polygon=polygon, vignetteValue=0.0)
-
-        # Set the detector
-        combinedExp.setDetector(inputDetector)
 
         if self.config.doVignetteMask:
             self.vignette.run(
@@ -552,14 +550,13 @@ class CalibCombineTask(pipeBase.PipelineTask):
             mi = exposure.getMaskedImage()
             if isinstance(scale, list):
                 # Create a realization of the per-amp scales as an
-                # image we can take a subset of.  This may be slightly
-                # slower than only populating the region we care
-                # about, but this avoids needing to do arbitrary
-                # numbers of offsets, etc.
-                scaleExp = afwImage.MaskedImageF(exposure.getDetector().getBBox())
+                # image of this region.
+                scaleImage = afwImage.MaskedImageF(bbox)
                 for amp, ampScale in zip(exposure.getDetector(), scale):
-                    scaleExp.image[amp.getBBox()] = ampScale
-                scale = scaleExp[bbox]
+                    overlap = amp.getBBox().clippedTo(bbox)
+                    if not overlap.isEmpty():
+                        scaleImage.image[overlap] = ampScale
+                scale = scaleImage
             mi /= scale
 
     @staticmethod
@@ -601,10 +598,11 @@ class CalibCombineTask(pipeBase.PipelineTask):
         Parameters
         ----------
         target : `lsst.afw.image.Exposure`
-            Output exposure to construct.
+            Output exposure to construct.  It must have a detector if any
+            of the scales is a list with a value for each amplifier.
         expHandleList : `list` [`lsst.daf.butler.DeferredDatasetHandle`]
             Input exposure handles to combine.
-        expScaleList : `list` [`float`]
+        expScaleList : `list` [`float` or `list` [`float`]]
             List of scales to apply to each input image.
         stats : `lsst.afw.math.StatisticsControl`
             Control explaining how to combine the input images.
@@ -616,7 +614,18 @@ class CalibCombineTask(pipeBase.PipelineTask):
         for subBbox in self._subBBoxIter(target.getBBox(), subregionSize):
             images = []
             for expHandle, expScale in zip(expHandleList, expScaleList):
-                inputExp = expHandle.get(parameters={"bbox": subBbox})
+                # Read only the pixels.  The other components are the same
+                # for each region, and decoding them, the detector in
+                # particular, can take longer than reading the pixels.
+                parameters = {"bbox": subBbox}
+                inputExp = afwImage.makeExposure(
+                    afwImage.makeMaskedImage(
+                        expHandle.get(component="image", parameters=parameters),
+                        expHandle.get(component="mask", parameters=parameters),
+                        expHandle.get(component="variance", parameters=parameters),
+                    )
+                )
+                inputExp.setDetector(target.getDetector())
                 self.applyScale(inputExp, subBbox, expScale)
                 images.append(inputExp.getMaskedImage())
 

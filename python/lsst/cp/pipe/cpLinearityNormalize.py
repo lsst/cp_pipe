@@ -193,6 +193,8 @@ class LinearityNormalizeTask(pipeBase.PipelineTask):
         if self.config.doNormalizeAbsoluteLinearizer:
             nAmp = 1
             refReferenceAmp = referenceLinearizer.absoluteReferenceAmplifier
+            if not refReferenceAmp:
+                raise RuntimeError("Reference linearizer has no absolute reference amplifier.")
             ampNames = [""]
         else:
             nAmp = len(referencePtc.ampNames)
@@ -227,11 +229,18 @@ class LinearityNormalizeTask(pipeBase.PipelineTask):
                 self.log.warning(
                     f"Detector {detector} configured for normalization, but not found in inputs.",
                 )
+                continue
 
             ptc = ptcHandle.get()
             lin = linHandle.get()
 
             if self.config.doNormalizeAbsoluteLinearizer:
+                if not lin.absoluteReferenceAmplifier:
+                    self.log.warning(
+                        "Linearizer for detector %d has no absolute reference amplifier.",
+                        detector,
+                    )
+                    continue
                 ptcExposures = np.asarray(ptc.inputExpIdPairs[lin.absoluteReferenceAmplifier]).ravel()
             else:
                 ptcExposures = np.asarray(ptc.inputExpIdPairs[refReferenceAmp])[:, 0]

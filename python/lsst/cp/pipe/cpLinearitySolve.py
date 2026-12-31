@@ -1989,7 +1989,10 @@ class LinearityDoubleSplineSolveTask(pipeBase.PipelineTask):
         linearizer.fitResidualsSigmaMad[refAmpName] = sigmad
 
         # Record the absolute nodes and values in each individual amplifier,
-        # along with extra padding for alignment.
+        # along with extra padding for alignment. The absolute spline was fit
+        # to counts of the reference amplifier. The relative spline does not
+        # change the scale of an amplifier, so the nodes and the values are
+        # converted to its own counts.
         nAbsNodes = len(absNodes)
         for i, amp in enumerate(detector):
             ampName = amp.getName()
@@ -2010,7 +2013,9 @@ class LinearityDoubleSplineSolveTask(pipeBase.PipelineTask):
                 coeffs[relStart: relEnd] = linearizer.linearityCoeffs[ampName][relStart: relEnd]
                 absStart = relEnd
                 absEnd = absStart + 2 * nAbsNodes
-                coeffs[absStart: absEnd] = np.concatenate([absNodes, absValues])
+                # The scaling of a bad amplifier may not be finite.
+                scaling = ampScalings[i] if np.isfinite(ampScalings[i]) else 1.0
+                coeffs[absStart: absEnd] = np.concatenate([absNodes, absValues]) * scaling
 
             linearizer.linearityCoeffs[ampName] = coeffs
 

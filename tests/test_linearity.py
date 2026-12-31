@@ -34,7 +34,7 @@ from scipy.interpolate import Akima1DInterpolator
 import lsst.utils
 import lsst.utils.tests
 
-from lsst.ip.isr import PhotonTransferCurveDataset, IsrMockLSST
+from lsst.ip.isr import Linearizer, PhotonTransferCurveDataset, IsrMockLSST
 
 import lsst.afw.image
 import lsst.afw.math
@@ -44,6 +44,7 @@ from lsst.cp.pipe.ptc import PhotonTransferCurveSolveTask, PhotonTransferCurveEx
 from lsst.cp.pipe.utils import funcPolynomial, funcAstier
 from lsst.daf.base import DateTime
 from lsst.ip.isr.isrMock import FlatMock, IsrMock
+from lsst.ip.isr.linearize import LinearizeDoubleSpline
 from lsst.pipe.base import InMemoryDatasetHandle
 
 
@@ -944,6 +945,55 @@ class LinearityTaskTestCase(lsst.utils.tests.TestCase):
         resids = linearizer2.fitResiduals[self.amp_names[0]]/linearizer2.fitResidualsModel[self.amp_names[0]]
         self.assertFloatsAlmostEqual(np.nan_to_num(resids), 0.0, atol=5e-6)
 
+    def test_normalization_missing_detectors(self):
+        """Test that detectors without inputs, or without an absolute
+        reference amplifier, are left out of the normalization.
+        """
+        nPairs = 20
+        amp_name = self.amp_names[0]
+        signal = np.linspace(1000.0, 50000.0, 2*nPairs)
+        variation = 1 + 0.001*np.sin(np.arange(2*nPairs))
+
+        ptc = PhotonTransferCurveDataset()
+        ptc.ampNames = self.amp_names
+        linearizer = Linearizer()
+        linearizer.ampNames = self.amp_names
+        linearizer.absoluteReferenceAmplifier = amp_name
+        for name in ptc.ampNames:
+            ptc.inputExpIdPairs[name] = np.arange(2*nPairs).reshape((nPairs, 2)).tolist()
+            ptc.rawExpTimes[name] = signal[::2]/1000
+            linearizer.inputNormalization[name] = np.ones(2*nPairs)
+            linearizer.inputOrdinate[name] = signal*variation
+            linearizer.fitResiduals[name] = signal*(variation - 1)
+            linearizer.fitResidualsModel[name] = signal
+        blank = Linearizer()
+        blank.ampNames = self.amp_names
+
+        def run(linearizers):
+            config = LinearityNormalizeTask.ConfigClass()
+            config.normalizeDetectors = [0, 1, 2]
+            config.referenceDetector = 0
+            config.minValidFraction = 0.0
+            return LinearityNormalizeTask(config=config).run(
+                camera=self.camera,
+                inputPtcHandles=[InMemoryDatasetHandle(ptc, dataId={"detector": i}) for i in linearizers],
+                inputLinearizerHandles=[
+                    InMemoryDatasetHandle(value, dataId={"detector": i}) for i, value in linearizers.items()
+                ],
+            ).outputNormalization
+
+        expected = run({0: linearizer, 1: linearizer, 2: linearizer})
+        for name, linearizers in (
+            ("missing", {0: linearizer, 2: linearizer}),
+            ("blank", {0: linearizer, 1: blank, 2: linearizer}),
+        ):
+            with self.subTest(name=name):
+                result = run(linearizers)
+                self.assertEqual(len(result), 2*nPairs)
+                self.assertFloatsAlmostEqual(
+                    np.asarray(result["normalization"]), np.asarray(expected["normalization"]), rtol=1e-6,
+                )
+
     def _comcam_raw_linearity_data(self):
         # These are LSSTComCam measurements taken from a calibration
         # run as part of DM-46357.
@@ -1543,9 +1593,92 @@ class DoubleSplineLinearityTestCase(lsst.utils.tests.TestCase):
 
             _check_spline_midpoint(spline_coeff1, rel_midpoints[i], linearity_turnoffs[i])
 
-            # Confirm that the absolute parameters are matched.
+            # Confirm that the absolute parameters are matched, in the counts
+            # of each amplifier.
             spline_coeff2 = coeffs[2 + 2 * n_nodes1: 2 + 2 * n_nodes1 + 2 * n_nodes2]
-            self.assertFloatsAlmostEqual(spline_coeff2, abs_coeff)
+            scaling = spline_coeff2[n_nodes2 - 1] / abs_coeff[n_nodes2 - 1]
+            self.assertFloatsAlmostEqual(scaling, gains[ref_amp_index] / gains[i], rtol=0.01)
+            self.assertFloatsAlmostEqual(spline_coeff2, abs_coeff * scaling, rtol=1e-12)
+
+    def test_linearity_doublespline_scaled(self):
+        """Test the absolute spline in amplifiers with another gain than the
+        reference amplifier.
+        """
+        amp_names = [amp.getName() for amp in self.detector]
+        n_amps = len(amp_names)
+        # Signal of each amplifier in adu, relative to the first one.
+        scalings = np.linspace(1.0, 0.85, n_amps)
+
+        def nonlinearity(x):
+            return x * (1 - 0.01 * (x / 1e5)**2)
+
+        # The two flats of a pair have the same exposure time, and the
+        # normalization has their true levels.
+        n_pair = 120
+        rng = np.random.default_rng(12345)
+        levels = np.linspace(200.0, 100000.0, n_pair)
+        pairs = np.stack([levels, levels * rng.normal(1.0, 0.002, n_pair)], axis=1)
+        normalization = Table(
+            {
+                "exposure": np.arange(2 * n_pair),
+                "normalization": (pairs / pairs.mean(axis=1, keepdims=True)).ravel(),
+            },
+        )
+
+        ptc = PhotonTransferCurveDataset(amp_names, "EXPAPPROXIMATION", covMatrixSide=1)
+        ptc.updateMetadata(camera=self.camera, detector=self.detector)
+        measured = nonlinearity(scalings[:, np.newaxis, np.newaxis] * pairs)
+        for i, amp_name in enumerate(amp_names):
+            ptc.inputExpIdPairs[amp_name] = np.arange(2 * n_pair).reshape((n_pair, 2)).tolist()
+            ptc.expIdMask[amp_name] = np.ones(n_pair, dtype=bool)
+            ptc.rawExpTimes[amp_name] = pairs.mean(axis=1) / 1000.0
+            ptc.rawMeans[amp_name] = measured[i].mean(axis=1)
+            ptc.rawDeltas[amp_name] = measured[i][:, 1] - measured[i][:, 0]
+            ptc.inputExpPairMjdStartList[amp_name] = 60000.0 + np.arange(n_pair) / 1000.0
+            ptc.photoCharges[amp_name] = np.full(n_pair, np.nan)
+            ptc.photoChargeDeltas[amp_name] = np.full(n_pair, np.nan)
+            ptc.gain[amp_name] = 1.5 / scalings[i]
+            ptc.noise[amp_name] = 5.0
+            ptc.ptcTurnoff[amp_name] = 0.99 * measured[i].max()
+
+        amp_index = np.repeat(np.arange(n_amps), 9)
+        binned_handles = [
+            InMemoryDatasetHandle(
+                Table(
+                    {
+                        "xd": amp_index.astype(float),
+                        "yd": amp_index.astype(float),
+                        "value1": measured[amp_index, i, 0],
+                        "value2": measured[amp_index, i, 1],
+                        "amp_index": amp_index,
+                    },
+                ),
+                dataId={"exposure": 2 * i, "detector": self.detector_id},
+            )
+            for i in range(n_pair)
+        ]
+
+        config = LinearityDoubleSplineSolveTask.ConfigClass()
+        config.useFocalPlaneNormalization = True
+        config.doAbsoluteSplineFitTemporal = False
+        config.doAbsoluteSplineFitOffset = False
+        linearizer = LinearityDoubleSplineSolveTask(config=config).run(
+            inputPtc=ptc,
+            camera=self.camera,
+            inputBinnedImagesHandles=binned_handles,
+            inputNormalization=normalization,
+        ).outputLinearizer
+        self.assertEqual(linearizer.absoluteReferenceAmplifier, amp_names[0])
+
+        # The corrected signal must be proportional to the true one.
+        true = np.linspace(5000.0, 80000.0, 16)
+        for amp_name in amp_names:
+            with self.subTest(amp_name=amp_name):
+                image = lsst.afw.image.ImageF(len(true), 1)
+                image.array[0] = nonlinearity(true)
+                LinearizeDoubleSpline()(image, coeffs=linearizer.linearityCoeffs[amp_name])
+                ratio = image.array[0] / true
+                self.assertFloatsAlmostEqual(ratio / ratio[0], 1.0, rtol=1e-4)
 
     def test_noderator(self):
         # Test "regular" usage.

@@ -22,6 +22,8 @@
 #
 """Test cases for lsst.cp.pipe.MeasureDefectsTask."""
 
+import os
+import tempfile
 import unittest
 import numpy as np
 import copy
@@ -1153,6 +1155,25 @@ class MeasureDefectsTaskTestCase(lsst.utils.tests.TestCase):
 
         np.testing.assert_array_equal(flat.mask.array[2001, :], 1)
         np.testing.assert_array_equal(flat.mask.array[2002, :], 1)
+
+    def test_chooseBest(self):
+        """Test that defects from the image with the most inputs are chosen.
+        """
+        task = cpPipe.MeasureDefectsCombinedTask()
+        camera = isrMock.IsrMock().getCamera()
+        defects = []
+        with tempfile.TemporaryDirectory() as directory:
+            for nInput in (2, 8, 5):
+                exposure = self.flatExp.clone()
+                for i in range(nInput):
+                    exposure.metadata[f"CPP_INPUT_{i}"] = i
+                    exposure.metadata[f"CPP_INPUT_DATE_{i}"] = "2026-01-01T00:00:00"
+                    exposure.metadata[f"CPP_INPUT_EXPT_{i}"] = 1.0
+                measured = task.run(exposure, camera=camera).outputDefects
+                filename = measured.writeFits(os.path.join(directory, f"defects{nInput}.fits"))
+                defects.append(type(measured).readFits(filename))
+        for inputs in (defects, defects[::-1], defects[1:]):
+            self.assertIs(cpPipe.MergeDefectsCombinedTask.chooseBest(inputs), defects[1])
 
     def test_flatGradient(self):
         """Test handling of a strong gradient."""

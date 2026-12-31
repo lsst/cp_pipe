@@ -802,7 +802,7 @@ class CrosstalkSolveTask(pipeBase.PipelineTask):
 
                 if calib.coeffNum[ss][tt] <= 1:
                     calib.coeffErr[ss][tt] = np.nan
-                    calib.coeffSqr[ss][tt] = np.nan
+                    calib.coeffErrSqr[ss][tt] = np.nan
                     calib.coeffValid[ss][tt] = False
                 else:
                     correctionFactor = sigmaClipCorrection(rejSigma)

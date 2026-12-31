@@ -26,6 +26,8 @@ __all__ = ['MeasureDefectsTaskConfig', 'MeasureDefectsTask',
            'MeasureDefectsCombinedWithFilterTaskConfig', 'MeasureDefectsCombinedWithFilterTask',
            'MergeDefectsCombinedTaskConfig', 'MergeDefectsCombinedTask', ]
 
+import re
+
 import numpy as np
 
 import lsst.pipe.base as pipeBase
@@ -295,9 +297,12 @@ class MeasureDefectsTask(pipeBase.PipelineTask):
         msg = "Found %s defects containing %s pixels in %s"
         self.log.info(msg, len(defects), self._nPixFromDefects(defects), datasetType)
 
+        # A combined image has a list of its inputs.
+        nInput = len([key for key in inputExp.getMetadata().names() if re.fullmatch(r"CPP_INPUT_\d+", key)])
+
         defects.updateMetadataFromExposures([inputExp])
         defects.updateMetadata(camera=camera, detector=detector, filterName=filterName,
-                               setCalibId=True, setDate=True,
+                               setCalibId=True, setDate=True, CPP_NINPUT=nInput,
                                cpDefectGenImageType=datasetType)
 
         return pipeBase.Struct(
@@ -1454,8 +1459,7 @@ class MergeDefectsCombinedTask(MergeDefectsTask):
         if len(inputs) > 1:
             nInput = 0
             for num, exp in enumerate(inputs):
-                # This technically overcounts by a factor of 3.
-                N = len([k for k, v in exp.getMetadata().toDict().items() if "CPP_INPUT_" in k])
+                N = exp.getMetadata().get("CPP_NINPUT", 0)
                 if N > nInput:
                     best = num
                     nInput = N

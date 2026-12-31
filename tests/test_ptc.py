@@ -915,6 +915,34 @@ class MeasurePhotonTransferCurveTaskTestCase(lsst.utils.tests.TestCase):
         ]:
             self.runGetGainFromFlatPair(gainCorrectionType)
 
+    def test_getGainFromFlatPairLevels(self):
+        """Test that the gain does not depend on a small difference between
+        the levels of the two flats.
+        """
+        config = cpPipe.ptc.PhotonTransferCurveExtractPairTask.ConfigClass()
+        task = cpPipe.ptc.PhotonTransferCurveExtractPairTask(config=config)
+        rng = np.random.default_rng(12)
+        gain, noise, level = 1.5, 6.0, 50000
+
+        def makeFlat(electrons):
+            flat = lsst.afw.image.ExposureF(500, 1000)
+            size = flat.image.array.shape
+            flat.image.array[:] = (rng.poisson(electrons, size) + rng.normal(0, noise, size))/gain
+            return flat
+
+        flats = [makeFlat(electrons) for electrons in (level, level*1.005)]
+        im1Area, im2Area, control, mu1, mu2 = task.getImageAreasMasksStats(*flats)
+        for correctionType in ("NONE", "SIMPLE", "FULL"):
+            with self.subTest(correctionType=correctionType):
+                result = task.getGainFromFlatPair(
+                    im1Area, im2Area, control, mu1, mu2, correctionType=correctionType, readNoise=noise/gain,
+                )
+                self.assertFloatsAlmostEqual(result, gain, rtol=0.005)
+
+        for flat in flats:
+            flat.image.array[:] = 0.0
+        self.assertTrue(np.isnan(task.getGainFromFlatPair(*task.getImageAreasMasksStats(*flats))))
+
     def test_ptcFitBootstrap(self):
         """Test the bootstrap fit option for the PTC"""
         for fitType in ['EXPAPPROXIMATION']:
